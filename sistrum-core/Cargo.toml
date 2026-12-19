@@ -1,0 +1,10 @@
+[package]
+name = "sistrum-core"
+description = "The referee's rules: pure functions, no dependencies, no I/O."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Keep this empty. The crate is meant to be built and proved by Rattle later,
+# and Rattle has no package manager.
+[dependencies]
