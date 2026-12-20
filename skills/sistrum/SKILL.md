@@ -15,7 +15,7 @@ Sistrum is a referee. It writes no code and no proofs. It lists what the origina
 3. `sistrum check` builds a clean copy with the proofs, runs your tests with the referee's own, and records each rung that was reached.
 4. Read what it refused, and go back to 1.
 
-Nothing counts until the whole library's proved build passes, so get a small part to build first and run `sistrum check` on it. Then add to it. Do not write the whole port before the first check.
+Check early. When the proved build fails, the referee builds your port again with the proofs skipped, so a unit can reach `agrees` before any proof passes. Nothing goes beyond that until the whole library's proved build passes, so get a small part proved first and add to it. Do not write the whole port before the first check.
 
 Stop when `sistrum next` says that nothing is left for an agent, or when you are out of time. Do not stop because the build passes: a passing build says nothing about the functions that are not ported yet. `sistrum status` shows the count at each rung.
 
@@ -25,8 +25,9 @@ Add `--json` to any command for one JSON object on standard output. The exit sta
 
 | Rung | A unit has it when |
 |---|---|
-| none | The port has no public function of that name, or the proved build fails |
-| 0 builds | The proved build passes, and the tests do not |
+| none | The port has no public function of that name, or the library does not compile |
+| 0 builds | The library compiles, and the tests do not pass for this unit |
+| 1 agrees | The tests pass, and the proved build does not |
 | 2 safe | The proved build and the tests pass |
 | 3 total | It is also `#[total]`, outside `#![dialect(Rust)]` |
 | 4 contracted | It also has an `ensures`, and a person has accepted that contract |
@@ -38,8 +39,10 @@ A unit is a public function of the original. For a Rust crate it is named `Type:
 | `blocker` | What to do |
 |---|---|
 | `not-ported` | Port the function, with the same type and name |
-| `build-failed` | Make the proved build pass. `sistrum check` prints the open goals |
+| `build-failed` | Make the library compile. `sistrum check` prints the errors |
 | `tests-failed` | Make the tests pass. The referee's held-out cases run with yours, and you cannot read them. A recorded case runs once the port has the units that it calls |
+| `cases-failed` | Make this unit give what the original gives. The referee's recorded cases for it fail, and you cannot read them |
+| `not-proved` | Make the proved build pass. `sistrum check` prints the open goals |
 | `rust-dialect` | Move it out of `#![dialect(Rust)]`, so that the build proves that it cannot panic |
 | `not-total` | Make it `#[total]` |
 | `no-contract` | State what it returns in an `ensures`, with the definitions in `specs/` |

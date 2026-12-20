@@ -82,21 +82,21 @@ sistrum init --original path/to/original --units units.json --cases cases.json .
 - **`init`** reads the original crate and lists the functions it exports. That list is what has to be ported, so a port of half the crate shows as half. It also pins the Rattle commit and the compiler's digest.
 - **A list of units** stands in for the scanner. Each entry is a unit's name, or its name with the name of the function that ports it, for an original whose names the port cannot keep.
 - **A recorded case** is an expression that calls the port and the value that the original gave for it, both in Rattle. Whatever runs the original writes the file. A case runs once the port has every unit that it calls.
-- **`check`** copies the port's package into a workspace of its own and runs the proved build there. Then it adds the held-out test modules and the recorded cases to the copy and runs the tests. It refuses a Bazel file with `proved`, `unproved` or `axioms`, and an original that has changed. Then it reads each unit's rung from the port's sources and asks the ratchet in `sistrum-core` whether the ledger may take it. Each check leaves a receipt with the digests, the commands, their exit statuses and their logs.
+- **`check`** copies the port's package into a workspace of its own and runs the proved build there. If that fails, it builds the copy again with the proofs skipped, so that a port with an open goal still shows whether it compiles and whether it agrees. Then it adds the held-out test modules and the recorded cases to the copy and runs the tests. A unit whose recorded cases fail is held back, and a unit whose recorded cases all pass is not. It refuses a Bazel file with `proved`, `unproved` or `axioms`, and an original that has changed. Then it reads each unit's rung from the port's sources and asks the ratchet in `sistrum-core` whether the ledger may take it. Each check leaves a receipt with the digests, the commands, their exit statuses and their logs.
 - **`accept`** freezes a unit's contract: its signature, its clauses, and everything in `specs/`. After that, a check in which any of them differs fails with `contract-changed`.
 
 [skills/sistrum/SKILL.md](skills/sistrum/SKILL.md) is the page for an agent that works under the referee.
 
 ## What is missing
 
-- **Rungs 0 and 1 are not told apart.** There is no build without proofs yet, so a unit whose proved build fails has no rung.
 - **The ledger is a file.** Whoever can write the referee's home can edit it. Until the referee runs as another user or on another machine, the verdict that counts is a check that the harness runs itself, with a home that the agent cannot write.
 - **`accept` does not know who runs it.** That is for the harness to keep from an agent.
 - **Nothing records the cases.** A held-out module is written by hand, and a file of recorded cases by a program that someone writes for each original. Two such programs exist, for `arrayvec` and `cwalk`. They are not in this repository, since their inputs are the held-out cases.
 - **Nothing writes the port's API.** For an original that is not Rust, a person fixes the port's signatures before anything is recorded.
 - **Two originals have been tried,** one in Rust and one in C.
-- **No verdict until the whole library builds.** One function with an open goal leaves every unit without a rung. In the first run with an agent, that took 55 of its 60 minutes.
-- **A unit's cases are counted, not judged apart.** One failing case fails the tests for every unit.
+- **The proved build is all or nothing.** One function with an open goal keeps every unit at rung 1. The check prints the open goals, and does not say which units they belong to.
+- **Agreement is judged unit by unit only where the referee has cases.** A unit with recorded cases is judged by them. A unit with none is held back whenever any test fails. Every unit is held back if the run reaches its time limit, if a case without a unit fails, or if a test fails that could be one of the referee's held-out tests. A case that fails because of a unit that it only calls is still laid on its own unit.
+- **The port's tests write to the same log as the referee's cases.** A line that says a failed case passed changes nothing, since the case's own line is still there. Whether a test can cut the log short has not been tried.
 - **The scanner is not a compiler.** It reads names, attributes and clauses. Where it cannot follow the source it gives a unit less, never more. It does not see what a macro writes, and the methods of trait `impl`s are not units.
 - **A contract that says little still counts.** `ensures { ⊤ }` is a contract. Showing a person how strong a contract is, by trying wrong implementations against it, is not built.
 - **No verdict is checked again with AnTT alone**, and there is no queue for a remote worker.
