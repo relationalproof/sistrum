@@ -1,9 +1,11 @@
 //! The `sistrum` command line.
 
+mod cases;
 mod check;
 mod ladder;
 mod scan;
 mod store;
+mod units;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -31,7 +33,7 @@ const RUNGS: [&str; 5] = ["builds", "agrees", "safe", "total", "contracted"];
 #[command(
     name = "sistrum",
     version,
-    about = "A referee for agents that port Rust crates to Rattle."
+    about = "A referee for agents that port libraries to Rattle."
 )]
 struct Cli {
     /// Print machine-readable JSON instead of text.
@@ -48,8 +50,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Read the original crate, list its public functions, and start a ledger.
+    /// List the original's units, pin the toolchain, and start a ledger.
     Init(Box<Init>),
+    /// Print the public functions of a Rust crate, as a list for `init --units`.
+    Units {
+        /// The folder of the Rust crate.
+        #[arg(long)]
+        original: PathBuf,
+        /// Its root file, from that folder.
+        #[arg(long, default_value = "src/lib.rs")]
+        root: PathBuf,
+        /// A Cargo feature that is on. May be given more than once.
+        #[arg(long = "feature")]
+        features: Vec<String>,
+    },
     /// Show how many units have reached each rung.
     Status,
     /// Name the next units of work and what blocks each one's next rung.
@@ -75,15 +89,19 @@ enum Command {
 
 #[derive(Args)]
 struct Init {
-    /// The folder of the original Rust crate.
+    /// The folder of the original. Its digest is kept, and a check fails once it differs.
     #[arg(long)]
     original: PathBuf,
-    /// Its root file, from that folder.
+    /// The root file of a Rust original, from that folder.
     #[arg(long, default_value = "src/lib.rs")]
     root: PathBuf,
-    /// A Cargo feature of the original that is on. May be given more than once.
+    /// A Cargo feature of a Rust original that is on. May be given more than once.
     #[arg(long = "feature")]
     features: Vec<String>,
+    /// A JSON list of the original's units, in place of reading a Rust crate.
+    /// Each entry is a name, or `{"unit": NAME, "port": NAME IN THE PORT}`.
+    #[arg(long, conflicts_with = "features")]
+    units: Option<PathBuf>,
     /// The Bazel workspace that holds, or will hold, the port.
     #[arg(long)]
     port: PathBuf,
@@ -102,6 +120,10 @@ struct Init {
     /// A test module that only the referee holds. May be given more than once.
     #[arg(long = "held-out")]
     held_out: Vec<PathBuf>,
+    /// A JSON file of recorded cases that only the referee holds: calls of
+    /// the port and what the original gave for them. May be given more than once.
+    #[arg(long = "cases")]
+    cases: Vec<PathBuf>,
     /// How many build jobs Bazel may run.
     #[arg(long, default_value_t = 4)]
     jobs: u32,
@@ -117,6 +139,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Init(init) => initialize(&cli.home, init),
+        Command::Units {
+            original,
+            root,
+            features,
+        } => listed(original, root, features),
         Command::Status => status(&cli.home),
         Command::Next { limit } => next(&cli.home, *limit),
         Command::Check => checked(&cli.home),
@@ -164,10 +191,27 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
         ));
     }
     let original = absolute(&init.original)?;
-    let found = scan::scan_crate(&original.join(&init.root), &init.features)?;
-    let units = found.units();
+    let (units, names) = match &init.units {
+        Some(path) => {
+            let listing = units::read(path)?;
+            (listing.units, listing.names)
+        }
+        None => {
+            let found = scan::scan_crate(&original.join(&init.root), &init.features)?;
+            (found.units(), BTreeMap::new())
+        }
+    };
     if units.is_empty() {
         return Err(format!("{}: no public function found", original.display()));
+    }
+    let case_files: Vec<PathBuf> = init
+        .cases
+        .iter()
+        .map(|path| absolute(path))
+        .collect::<Result<_, _>>()?;
+    let mut case_counts = BTreeMap::new();
+    for path in &case_files {
+        cases::read(path, &units)?.count_into(&mut case_counts);
     }
     let rattle = absolute(&init.rattle)?;
     let mut config = Config {
@@ -176,6 +220,7 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
         original_root: init.root.clone(),
         features: init.features.clone(),
         units,
+        names,
         port: absolute(&init.port)?,
         package: init.package.clone(),
         library: init.library.clone(),
@@ -188,6 +233,7 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
             .iter()
             .map(|path| absolute(path))
             .collect::<Result<_, _>>()?,
+        cases: case_files,
         jobs: init.jobs,
         disk_cache: init.disk_cache.clone(),
         bazel: match &init.bazel {
@@ -221,6 +267,7 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
                     unit.clone(),
                     Unit {
                         blocker: "not-ported".to_string(),
+                        cases: case_counts.get(unit).copied().unwrap_or(0),
                         ..Unit::default()
                     },
                 )
@@ -232,11 +279,31 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
     store::write_json(&store::ledger_path(home), &ledger)?;
     Ok(Said {
         text: format!(
-            "{} public functions to port, listed in {}\n",
+            "{} {} to port, listed in {}\n",
             config.units.len(),
+            if init.units.is_some() {
+                "units"
+            } else {
+                "public functions"
+            },
             store::config_path(home).display()
         ),
         json: json!({"units": config.units, "rattle_commit": config.rattle_commit, "compiler_sha256": config.compiler_sha256}),
+        exit: exit::PASS,
+    })
+}
+
+/// The public functions of a Rust crate, in the form that `init --units` reads.
+fn listed(original: &Path, root: &Path, features: &[String]) -> Result<Said, String> {
+    let units = scan::scan_crate(&absolute(original)?.join(root), features)?.units();
+    let mut text = String::new();
+    for unit in &units {
+        text.push_str(unit);
+        text.push('\n');
+    }
+    Ok(Said {
+        text,
+        json: json!(units),
         exit: exit::PASS,
     })
 }
@@ -252,6 +319,8 @@ fn status(home: &Path) -> Result<Said, String> {
     let ledger = store::read_ledger(home)?;
     let mut by_rung: BTreeMap<&str, usize> = BTreeMap::new();
     let mut by_blocker: BTreeMap<String, usize> = BTreeMap::new();
+    let with_cases = ledger.units.values().filter(|unit| unit.cases > 0).count();
+    let cases: u32 = ledger.units.values().map(|unit| unit.cases).sum();
     for unit in ledger.units.values() {
         *by_rung.entry(rung_word(unit.rung)).or_default() += 1;
         if !unit.blocker.is_empty() {
@@ -277,6 +346,12 @@ fn status(home: &Path) -> Result<Said, String> {
             text.push_str(&format!("  {blocker:<14}{count}\n"));
         }
     }
+    if cases > 0 {
+        text.push_str(&format!(
+            "{cases} recorded case(s) on {with_cases} of {} units\n",
+            ledger.units.len()
+        ));
+    }
     text.push_str(&match ledger.last_passed {
         None => "no check yet: run `sistrum check`\n".to_string(),
         Some(true) => format!("check {} passed\n", ledger.checks),
@@ -288,6 +363,7 @@ fn status(home: &Path) -> Result<Said, String> {
             "units": ledger.units.len(),
             "by_rung": by_rung,
             "by_blocker": by_blocker,
+            "with_cases": with_cases,
             "checks": ledger.checks,
             "last_passed": ledger.last_passed,
         }),
@@ -316,6 +392,7 @@ fn advice(blocker: &str) -> &'static str {
 /// The units that an agent can work on, lowest rung first, and those that wait for a person.
 fn next(home: &Path, limit: usize) -> Result<Said, String> {
     let ledger = store::read_ledger(home)?;
+    let names = store::read_config(home)?.names;
     let mut open: Vec<(&String, &Unit)> = ledger
         .units
         .iter()
@@ -336,7 +413,11 @@ fn next(home: &Path, limit: usize) -> Result<Said, String> {
     }
     for (name, unit) in open.iter().take(limit) {
         text.push_str(&format!(
-            "{name}  [{}{}]\n    {}\n",
+            "{name}{}  [{}{}]\n    {}\n",
+            names
+                .get(*name)
+                .map(|port| format!(" (in the port: {port})"))
+                .unwrap_or_default(),
             rung_word(unit.rung),
             unit.at
                 .as_ref()
@@ -365,6 +446,7 @@ fn next(home: &Path, limit: usize) -> Result<Said, String> {
             "open": open.len(),
             "next": open.iter().take(limit).map(|(name, unit)| json!({
                 "unit": name,
+                "port": names.get(*name).unwrap_or(name),
                 "rung": unit.rung,
                 "blocker": unit.blocker,
                 "at": unit.at,
@@ -409,6 +491,12 @@ fn checked(home: &Path) -> Result<Said, String> {
                 rung_word(unit.rung)
             ));
         }
+    }
+    if report.cases_run + report.cases_left_out > 0 {
+        text.push_str(&format!(
+            "recorded cases: {} run, {} left out until the units that they call are ported\n",
+            report.cases_run, report.cases_left_out
+        ));
     }
     for failure in &report.failures {
         text.push_str(&format!("failed [{}]: {}\n", failure.code, failure.message));

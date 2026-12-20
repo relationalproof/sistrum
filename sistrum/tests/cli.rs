@@ -70,12 +70,14 @@ rattle_test(name = "counter_test", crate = ":counter")
 "#;
 
 /// Exits as the files `build.exit` and `test.exit` beside it say, or with 0.
-/// A test fails unless the referee's held-out module is in the copy.
+/// A build fails if the referee's held-out module is in the copy already, and
+/// a test fails unless it is.
 const BAZEL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$@" >> "$here/calls"
 case "$1" in
-  build) echo "error: a goal is open"; exit "$(cat "$here/build.exit" 2>/dev/null || echo 0)" ;;
+  build) grep -q held_out_marker counter/src/lib.rt && exit 8
+         echo "error: a goal is open"; exit "$(cat "$here/build.exit" 2>/dev/null || echo 0)" ;;
   test) grep -q held_out_marker counter/src/lib.rt || exit 7
         exit "$(cat "$here/test.exit" 2>/dev/null || echo 0)" ;;
 esac
@@ -88,7 +90,15 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// The files, and a referee that read the original crate.
     fn new() -> Fixture {
+        let fixture = Fixture::bare();
+        assert_eq!(fixture.init(&[]).0, 0);
+        fixture
+    }
+
+    /// The files, with no referee yet.
+    fn bare() -> Fixture {
         let folder = std::env::temp_dir().join(format!(
             "sistrum-test-{}-{}",
             std::process::id(),
@@ -115,13 +125,25 @@ impl Fixture {
             fs::Permissions::from_mode(0o755),
         )
         .unwrap();
-        let fixture = Fixture { folder };
-        let (status, _) = fixture.run(&[
+        Fixture { folder }
+    }
+
+    /// Runs `sistrum init` for the fixture's files, with more arguments.
+    fn init(&self, more: &[&str]) -> (i32, Value) {
+        let paths = [
+            "original",
+            "port",
+            "rattle",
+            "held/agreement.rt",
+            "tools/bazel",
+        ]
+        .map(|inside| self.path(inside).to_str().unwrap().to_string());
+        let mut arguments = vec![
             "init",
             "--original",
-            fixture.path("original").to_str().unwrap(),
+            &paths[0],
             "--port",
-            fixture.path("port").to_str().unwrap(),
+            &paths[1],
             "--package",
             "counter",
             "--library",
@@ -129,14 +151,21 @@ impl Fixture {
             "--test",
             "counter_test",
             "--rattle",
-            fixture.path("rattle").to_str().unwrap(),
+            &paths[2],
             "--held-out",
-            fixture.path("held/agreement.rt").to_str().unwrap(),
+            &paths[3],
             "--bazel",
-            fixture.path("tools/bazel").to_str().unwrap(),
-        ]);
-        assert_eq!(status, 0);
-        fixture
+            &paths[4],
+        ];
+        arguments.extend_from_slice(more);
+        self.run(&arguments)
+    }
+
+    fn write(&self, inside: &str, text: &str) -> String {
+        let path = self.path(inside);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
     }
 
     fn path(&self, inside: &str) -> PathBuf {
@@ -261,7 +290,8 @@ fn a_check_records_what_each_unit_reached() {
 #[test]
 fn the_held_out_cases_go_into_the_copy_and_not_into_the_port() {
     let fixture = Fixture::new();
-    // The script fails a test run whose copy lacks the held-out module.
+    // The script fails a test run whose copy lacks the held-out module, and
+    // a build whose copy has it: the proved build is of the port alone.
     assert_eq!(fixture.run(&["check"]).0, 0);
     let port = fs::read_to_string(fixture.path("port/counter/src/lib.rt")).unwrap();
     assert!(!port.contains("held_out_marker"));
@@ -461,4 +491,172 @@ fn every_check_leaves_a_receipt() {
     assert_eq!(receipt["steps"][0]["exit"], 0);
     assert_eq!(receipt["port_digest"].as_str().unwrap().len(), 64);
     assert!(fixture.path("home/receipts/1.build.log").is_file());
+}
+
+#[test]
+fn units_prints_a_rust_crates_public_functions() {
+    let fixture = Fixture::bare();
+    let (status, said) = fixture.run(&[
+        "units",
+        "--original",
+        fixture.path("original").to_str().unwrap(),
+        "--feature",
+        "extra",
+    ]);
+    assert_eq!(status, 0);
+    assert_eq!(
+        said,
+        serde_json::json!(["Counter::bump", "Counter::new", "double", "extra"])
+    );
+}
+
+#[test]
+fn the_units_can_come_from_a_file_with_the_ports_names() {
+    // As for an original in C: its functions have other names than the port's.
+    let fixture = Fixture::bare();
+    let units = fixture.write(
+        "held/units.json",
+        r#"["double",
+            {"unit": "counter_new", "port": "Counter::new"},
+            {"unit": "counter_bump", "port": "Counter::bump"},
+            "counter_reset"]"#,
+    );
+    let (status, said) = fixture.init(&["--units", &units]);
+    assert_eq!(status, 0);
+    assert_eq!(
+        said["units"],
+        serde_json::json!(["counter_bump", "counter_new", "counter_reset", "double"])
+    );
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    assert_eq!(fixture.rung("counter_new"), 3);
+    assert_eq!(fixture.rung("counter_bump"), 3);
+    assert_eq!(fixture.rung("double"), 3);
+    assert_eq!(fixture.rung("counter_reset"), Value::Null);
+    // The port's own names are not units.
+    assert_eq!(fixture.rung("Counter::new"), Value::Null);
+    let (_, next) = fixture.run(&["next"]);
+    assert_eq!(next["next"][0]["unit"], "counter_reset");
+    assert_eq!(next["next"][0]["blocker"], "not-ported");
+    assert_eq!(next["waiting_for_a_person"].as_array().unwrap().len(), 2);
+
+    // A frozen contract is still found under the port's name.
+    assert_eq!(fixture.run(&["accept", "counter_new"]).0, 0);
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    assert_eq!(fixture.rung("counter_new"), 4);
+    fixture.edit(
+        "port/counter/src/lib.rt",
+        "result.value ≡ 0",
+        "result.value ≤ 9",
+    );
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert_eq!(ruling(&report, "counter_new"), "contract-changed");
+}
+
+#[test]
+fn a_list_of_units_that_cannot_be_used_is_refused() {
+    for (list, why) in [
+        (r#"["double", "double"]"#, "twice"),
+        (
+            r#"["double", {"unit": "double", "port": "twice"}]"#,
+            "twice",
+        ),
+        ("[]", "empty"),
+        (r#"[""]"#, "empty name"),
+        (r#"[{"unit": "double", "prot": "twice"}]"#, "units.json"),
+    ] {
+        let fixture = Fixture::bare();
+        let units = fixture.write("held/units.json", list);
+        let (status, said) = fixture.init(&["--units", &units]);
+        assert_eq!(status, 2, "{list}");
+        let message = said["error"]["message"].as_str().unwrap();
+        assert!(message.contains(why), "{list}: {message}");
+        assert!(!fixture.path("home/config.json").exists(), "{list}");
+    }
+}
+
+#[test]
+fn recorded_cases_become_tests_in_the_copy_and_not_in_the_port() {
+    let fixture = Fixture::bare();
+    let cases = fixture.write(
+        "held/cases.json",
+        r#"{"uses": ["crate::double", "crate::Counter"],
+            "cases": [
+              {"unit": "double", "run": "double(21)", "gives": "42"},
+              {"unit": "double", "run": "double(0)", "gives": "0"},
+              {"unit": "Counter::bump", "run": "{ let mut c = Counter::new(); c.bump() }", "gives": "1"},
+              {"run": "double(double(1))", "gives": "4"}
+            ]}"#,
+    );
+    let (status, _) = fixture.init(&["--cases", &cases]);
+    assert_eq!(status, 0);
+    // Known before any check, since the cases are the referee's own.
+    let (_, said) = fixture.run(&["status"]);
+    assert_eq!(said["with_cases"], 2);
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    let port = fs::read_to_string(fixture.path("port/counter/src/lib.rt")).unwrap();
+    assert!(!port.contains("sistrum_cases"));
+    let copy = fs::read_to_string(fixture.path("home/ws/counter/src/lib.rt")).unwrap();
+    assert!(copy.contains("held_out_marker"));
+    assert!(copy.contains("mod sistrum_cases_1 {"));
+    assert!(copy.contains("use crate::Counter;"));
+    assert!(
+        copy.contains("fn case_2_double() {\n        let ran = double(0);\n        let gave = 0;")
+    );
+    assert!(copy.contains("fn case_3_counter_bump()"));
+    assert!(copy.contains("fn case_4()"));
+    let ledger: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.path("home/ledger.json")).unwrap())
+            .unwrap();
+    assert_eq!(ledger["units"]["double"]["cases"], 2);
+    assert_eq!(ledger["units"]["Counter::bump"]["cases"], 1);
+    assert_eq!(ledger["units"]["Counter::new"]["cases"], Value::Null);
+}
+
+#[test]
+fn a_case_for_a_unit_that_is_not_listed_is_refused() {
+    let fixture = Fixture::bare();
+    let cases = fixture.write(
+        "held/cases.json",
+        r#"{"cases": [{"unit": "triple", "run": "triple(1)", "gives": "3"}]}"#,
+    );
+    let (status, said) = fixture.init(&["--cases", &cases]);
+    assert_eq!(status, 2);
+    assert!(
+        said["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`triple`, which is not a unit")
+    );
+}
+
+#[test]
+fn a_case_waits_until_the_units_that_it_calls_are_ported() {
+    let fixture = Fixture::bare();
+    fixture.edit("port/counter/src/lib.rt", "pub fn double", "pub fn twice");
+    let cases = fixture.write(
+        "held/cases.json",
+        r#"{"cases": [
+              {"unit": "double", "run": "crate::double(21)", "gives": "42"},
+              {"unit": "Counter::bump", "needs": ["Counter::new"],
+               "run": "{ let mut c = crate::Counter::new(); c.bump() }", "gives": "1"},
+              {"unit": "Counter::new", "needs": ["double"],
+               "run": "crate::double(crate::Counter::new().value)", "gives": "0"}
+            ]}"#,
+    );
+    assert_eq!(fixture.init(&["--cases", &cases]).0, 0);
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 0);
+    assert_eq!(report["cases_run"], 1);
+    assert_eq!(report["cases_left_out"], 2);
+    let copy = fs::read_to_string(fixture.path("home/ws/counter/src/lib.rt")).unwrap();
+    // Each case keeps its number, whichever of them run.
+    assert!(copy.contains("fn case_2_counter_bump()"));
+    assert!(!copy.contains("fn case_1_double()"));
+    assert!(!copy.contains("fn case_3_counter_new()"));
+
+    fixture.edit("port/counter/src/lib.rt", "pub fn twice", "pub fn double");
+    let (_, report) = fixture.run(&["check"]);
+    assert_eq!(report["cases_run"], 3);
+    assert_eq!(report["cases_left_out"], 0);
 }

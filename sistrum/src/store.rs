@@ -15,16 +15,19 @@ use sistrum_core::Digest;
 /// What `sistrum init` fixes, in `config.json`.
 #[derive(Serialize, Deserialize)]
 pub struct Config {
-    /// The folder of the original Rust crate.
+    /// The folder of the original.
     pub original: PathBuf,
-    /// Its root file, from that folder.
+    /// Its root file, from that folder, when it is a Rust crate that `init` read.
     pub original_root: PathBuf,
     /// The digest of the original's sources when the referee first read them.
     pub original_digest: String,
     /// The Cargo features of the original that are on.
     pub features: Vec<String>,
-    /// The public functions of the original. This is what has to be ported.
+    /// The units of the original: its public functions. This is what has to be ported.
     pub units: Vec<String>,
+    /// The name that a unit has in the port, where it is not the unit's own name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
     /// The Bazel workspace that holds the port.
     pub port: PathBuf,
     /// The port's package, as a folder of that workspace.
@@ -40,6 +43,9 @@ pub struct Config {
     pub compiler_sha256: Option<String>,
     /// Test modules that only the referee holds. They are added to a copy of the port.
     pub held_out: Vec<PathBuf>,
+    /// Files of recorded cases that only the referee holds. They become test modules in the copy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<PathBuf>,
     /// How many build jobs Bazel may run.
     pub jobs: u32,
     /// A Bazel disk cache that only the referee writes, to share between its workspaces.
@@ -62,6 +68,9 @@ pub struct Unit {
     /// What blocks the next rung, as of the last check.
     #[serde(default)]
     pub blocker: String,
+    /// How many recorded cases the referee holds for the unit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cases: u32,
     /// Where the unit is in the port, as of the last check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
@@ -79,6 +88,10 @@ pub struct Ledger {
     /// Whether the last check passed, once there has been one.
     pub last_passed: Option<bool>,
     pub units: BTreeMap<String, Unit>,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 pub fn config_path(home: &Path) -> PathBuf {

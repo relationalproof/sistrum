@@ -9,6 +9,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use sistrum_core::{Digest, Entry, Ruling, Rung, rule};
 
+use crate::cases;
 use crate::ladder::{Blocker, Build, reached};
 use crate::scan::{Function, scan_crate};
 use crate::store::{self, Config};
@@ -49,6 +50,10 @@ pub struct Report {
     /// The lines of the logs that say what is open.
     pub feedback: Vec<String>,
     pub units: Vec<UnitReport>,
+    /// The recorded cases that ran, and those left out because the port
+    /// lacks a unit that they call.
+    pub cases_run: usize,
+    pub cases_left_out: usize,
     pub seconds_since_epoch: u64,
     pub original_digest: String,
     pub port_digest: String,
@@ -123,19 +128,44 @@ pub fn check(home: &Path) -> Result<Report, String> {
         [0; 32]
     };
 
-    // The held-out cases go into the copy, after the scan and never into the port.
-    if let Some(root) = &root {
-        let mut text =
-            fs::read_to_string(root).map_err(|error| format!("{}: {error}", root.display()))?;
-        for held in &config.held_out {
-            text.push('\n');
-            text.push_str(
-                &fs::read_to_string(held)
-                    .map_err(|error| format!("{}: {error}", held.display()))?,
-            );
-        }
-        fs::write(root, text).map_err(|error| format!("{}: {error}", root.display()))?;
+    // The recorded cases are read even when there is nothing to add them to,
+    // so that the ledger says which units have any.
+    let mut recorded = Vec::new();
+    let mut case_counts = std::collections::BTreeMap::new();
+    for path in &config.cases {
+        let cases = cases::read(path, &config.units)?;
+        cases.count_into(&mut case_counts);
+        recorded.push(cases);
     }
+
+    // What the referee holds goes into the copy and never into the port, and
+    // only after the library is built: the proved build is of the port as it
+    // is, and a held-out test that the port cannot compile yet fails the
+    // tests, not the build.
+    let ported = |unit: &str| {
+        let in_port = config.names.get(unit).map_or(unit, String::as_str);
+        found
+            .iter()
+            .any(|function| function.of_trait.is_none() && function.unit() == in_port)
+    };
+    let mut held = String::new();
+    for path in &config.held_out {
+        held.push('\n');
+        held.push_str(
+            &fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?,
+        );
+    }
+    let mut cases_run = 0;
+    for (at, cases) in recorded.iter().enumerate() {
+        let (module, ready) = cases.module(at + 1, &ported);
+        held.push_str(&module.unwrap_or_default());
+        cases_run += ready;
+    }
+    let cases_left_out = recorded
+        .iter()
+        .map(|cases| cases.cases.len())
+        .sum::<usize>()
+        - cases_run;
 
     let number = ledger.checks + 1;
     let receipts = home.join("receipts");
@@ -165,6 +195,13 @@ pub fn check(home: &Path) -> Result<Report, String> {
         steps.push(step);
         match (&config.test, build.proved) {
             (Some(test), true) => {
+                if let Some(root) = &root {
+                    let mut text = fs::read_to_string(root)
+                        .map_err(|error| format!("{}: {error}", root.display()))?;
+                    text.push_str(&held);
+                    fs::write(root, text)
+                        .map_err(|error| format!("{}: {error}", root.display()))?;
+                }
                 let test = format!("//{}:{test}", config.package);
                 let step = run(
                     &config,
@@ -204,9 +241,11 @@ pub fn check(home: &Path) -> Result<Report, String> {
     let mut next = ledger.units.clone();
     for name in &config.units {
         let old = ledger.units.get(name).cloned().unwrap_or_default();
+        // The unit is looked for in the port under the port's name for it.
+        let in_port = config.names.get(name).unwrap_or(name);
         let matches: Vec<&Function> = found
             .iter()
-            .filter(|function| function.of_trait.is_none() && &function.unit() == name)
+            .filter(|function| function.of_trait.is_none() && &function.unit() == in_port)
             .collect();
         let function = weakest(&matches);
         let contract = contract_digest(&matches, &specs_digest);
@@ -240,6 +279,7 @@ pub fn check(home: &Path) -> Result<Report, String> {
         }
         let entry = next.entry(name.clone()).or_default();
         entry.proposed = contract.as_ref().map(store::hex);
+        entry.cases = case_counts.get(name).copied().unwrap_or(0);
         if ruling.is_allowed() {
             entry.rung = rung.map(Rung::number);
             entry.blocker = blocker.code().to_string();
@@ -287,6 +327,8 @@ pub fn check(home: &Path) -> Result<Report, String> {
         steps,
         feedback,
         units,
+        cases_run,
+        cases_left_out,
         seconds_since_epoch: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|time| time.as_secs())
