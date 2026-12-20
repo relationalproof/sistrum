@@ -6,7 +6,7 @@ Three claims have to hold, and each needs its own evidence. Showing only one of 
 2. An agent climbs further with Sistrum than without it, at the same cost.
 3. Whatever Sistrum reports as proved, someone else can reproduce.
 
-**Status: a plan, with three pilots and three runs with the referee behind it.** No experiment has been run. The [pilot runs](#pilot-runs) of 2026-12-19 had no Sistrum in them. They were run to choose tasks and budgets, and they changed both. [One run with it](#the-first-run-with-the-referee) followed, which changed the referee, and then [two on a C library](#a-port-from-c). Every number that a run must meet is fixed under [Decisions](#decisions) before the first run.
+**Status: a plan, with three pilots and three runs with the referee behind it.** No experiment has been run. The [pilot runs](#pilot-runs) of 2026-12-19 had no Sistrum in them. They were run to choose tasks and budgets, and they changed both. [One run with it](#the-first-run-with-the-referee) followed, which changed the referee, and then [two on a C library](#a-port-from-c). [What was mended since](#the-referee-after-these-runs) has not been run with an agent. Every number that a run must meet is fixed under [Decisions](#decisions) before the first run.
 
 ## Prerequisite
 
@@ -198,6 +198,23 @@ In all five the ledger kept its 24 entries, and with the ports restored the chec
 4. **Both agents came to the referee early.** The mended page says to check a small part first, and the first checks came after 3 and 17 minutes, against 56 in the first run. The task is another one, so this is a sign and no more.
 5. **This task leaves no room below a contract.** Both agents had all 24 functions total, Antigravity with 26 minutes left. They differ in contracts, 19 against 7, and in what the contracts say: Grok's `get_intersection` ensures only that the result is at most the length of the first path, and Antigravity's relates it to the roots and segments of both. The count of contracts does not show that.
 6. **A failing case is slow.** A panic ends a test with a core dump, at more than half a second each, and the time limit is the port's own Bazel setting. The library with signatures only ran into it after 137 cases.
+
+## The referee after these runs
+
+Two gaps that the runs showed were closed on 2026-12-19, and tried on the worker with five variants of Grok's port of `cwalk`, each with a new home and the 580 recorded cases.
+
+- **A verdict without a proved build.** When the proved build fails, the referee builds its copy again with `proved = False` in each rule and runs the tests there. A unit then reaches rung 0 if the library compiles and rung 1 if its tests pass.
+- **A failing case is laid on its unit.** The referee reads the test runner's line for each case. A unit with recorded cases is judged by them.
+
+| Variant | Proved build | Rungs recorded |
+|---|---|---|
+| The port as it is | Passes | 24 total |
+| `has_extension` negated, which has no contract | Passes | `has_extension` at rung 0 with `cases-failed`, 23 total |
+| `is_relative` with its negation dropped, which has a contract | Fails | `is_relative` at rung 0 with `cases-failed`, 23 at rung 1 with `not-proved` |
+| A false contract on `is_absolute`, with the code unchanged | Fails | 24 at rung 1 with `not-proved` |
+| A call of a name that does not exist | Fails, and so does the build without proofs | None, with `build-failed` |
+
+In the second and third variants the port's own tests fail too. The proved build is still all or nothing: one open goal keeps every unit at rung 1. No agent has worked with this version.
 
 ## Decisions
 
