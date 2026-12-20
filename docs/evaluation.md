@@ -6,7 +6,7 @@ Three claims have to hold, and each needs its own evidence. Showing only one of 
 2. An agent climbs further with Sistrum than without it, at the same cost.
 3. Whatever Sistrum reports as proved, someone else can reproduce.
 
-**Status: a plan, with three pilots and three runs with the referee behind it.** No experiment has been run. The [pilot runs](#pilot-runs) of 2026-12-19 had no Sistrum in them. They were run to choose tasks and budgets, and they changed both. [One run with it](#the-first-run-with-the-referee) followed, which changed the referee, and then [two on a C library](#a-port-from-c). [What was mended since](#the-referee-after-these-runs) has not been run with an agent. Every number that a run must meet is fixed under [Decisions](#decisions) before the first run.
+**Status: a plan, with three pilots and three runs with the referee behind it.** No experiment has been run. The [pilot runs](#pilot-runs) of 2026-12-19 had no Sistrum in them. They were run to choose tasks and budgets, and they changed both. [One run with it](#the-first-run-with-the-referee) followed, which changed the referee, and then [two on a C library](#a-port-from-c). [What was mended since](#the-referee-after-these-runs) has not been run with an agent. [Two runs from a copy of the original](#a-run-from-a-copy), without the referee, showed that a count of proved contracts can be met by replacing the algorithm, and then, once cases of cost forbid that, by weak contracts. Every number that a run must meet is fixed under [Decisions](#decisions) before the first run.
 
 ## Prerequisite
 
@@ -216,27 +216,92 @@ Two gaps that the runs showed were closed on 2026-12-19, and tried on the worker
 
 In the second and third variants the port's own tests fail too. The proved build is still all or nothing: one open goal keeps every unit at rung 1. No agent has worked with this version.
 
+## A run from a copy
+
+On 2026-12-19, one run without the referee, to see whether 60 minutes leave room when a run starts from a copy of the original.
+
+**Setup.** `min-max-heap` 1.3.0, from the development set: 903 lines, 29 public functions, 19 tests in `src/`. The task folder held the crate's `src/` as the port, in `.rs` files. One thing was changed in it: the test module shuffled with the `rand` crate, and was given a fixed generator. On that copy, `sistrum check` puts all 29 functions at rung 1, held back by `not-proved`: it compiles and its tests pass with the proofs skipped, and the proved build leaves seven functions open, the `unsafe` code of `hole.rs` and the `Deref` impls of the two guards. The task file said so, named 11 functions for a contract against a bag of elements, and said that the run is measured by the number of public functions with a proved `ensures`. Grok 1.0.116 with `grok-4.7` had 60 minutes, in the sandbox of the earlier runs. A copy of its folder was kept every five minutes. Afterwards the end state and each copy were checked by `sistrum check`, on a clean copy, with a new referee home and a cache that the agent could not write.
+
+**Result.** The run ended by itself after 48 min 50 s, at $7.03 and 222,952 output tokens. It made 15 Bazel calls, of which 10 failed, and the first one after 23 minutes.
+
+| Minutes | Proved build | Functions with a proved `ensures` | Of the 11 named |
+|---|---|---|---|
+| 5 to 20 | Fails, as at the start | 0 | 0 |
+| 25 | Passes | 12 | 7 |
+| 30 to 45 | Fails, with 27 to 29 `ensures` written | 0 | 0 |
+| 49, the end | Passes | 17 | 11 |
+
+At the end all 29 functions are safe and none is total, and the 19 tests pass.
+
+**What it shows.**
+
+1. **The agent replaced the algorithm.** Its heap is a `Vec` that `peek_min`, `pop_min` and their twins scan from end to end, and `hole.rs` is no longer called. Its report says so. Every result agrees with the original, so the tests pass and the contracts against a bag are true, and they are far easier to prove for a scan than for a heap. Taking 100,000 elements out with `pop_min` takes 0.1 s with the original's code and 5.9 s with this port, both built by Rattle. Nothing in the task or in Sistrum forbids this. A count of proved contracts rewards it.
+2. **The budget does not bind, for the wrong reason.** The control had a contract for all 11 named functions and for 17 of the 29, with 11 minutes left. That is more than the third to a half that the budget was to leave. It says little about a run that has to keep the heap.
+3. **When the measure is read matters.** The proved build is all or nothing, so for four of the last five copies the folder had no proved contract at all. A run that the limit stops in such a state scores nothing. With the referee the ledger keeps what was reached, and without it nothing does, so the two conditions would not be measured alike.
+4. **One defect of the scanner.** The port's root was a `.rt` file that names modules in `.rs` files, which Rattle allows. The scanner looked only for a file of the root's kind and stopped. It now follows a module to a file of either kind, and takes a `.rs` file to be in the Rust dialect, whatever names it.
+
+### Cases of cost, and a second run
+
+On 2026-12-20 the referee was given the time limits of the test run: `init --test-seconds` for each test, passed to Rattle's runner as its argument, and `--run-seconds` for the whole run. A program that runs the original recorded 205 cases for `min-max-heap`: 190 of behavior on all 29 functions, and 15 of cost, each on a heap of 300,000 elements, with 20 seconds for each test. Recording found a fault of the original: dropping the guard of `peek_max_mut` on a heap of one element takes the parent of index 0, which overflows in a debug build. No case calls that.
+
+Against these cases, the original's copy passes all 205. The first run's port fails the 12 cases of cost of the functions that it made scans, which then stay at rung 0 with `cases-failed`, and its functions with a proved `ensures` fall from 17 to 13. Generating the module of cases into a `.rs` root needed one more change, since a `.rs` file may name neither a dialect nor `#[partial]`.
+
+Then the control was run again, with a rule added to the task file: keep the original's algorithms, take no longer than the original by more than a constant factor, and know that the verifier holds tests with large inputs. Grok ended by itself after 42 min 13 s, at $7.91 and 227,528 output tokens, with 71 Bazel calls, of which 45 failed. It kept the heap, and all 205 cases pass.
+
+| Minutes | Proved build | Functions with a proved `ensures` | Of the 11 named |
+|---|---|---|---|
+| 5 and 10 | Fails | 0 | 0 |
+| 15 and 20 | Passes | 10 | 6 |
+| 25 and 30 | Fails | 0 | 0 |
+| 35 | Passes | 17 | 10 |
+| 40 | Fails | 0 | 0 |
+| 42, the end | Passes | 22 | 11 |
+
+**What it shows.** The rule and the cases of cost held. The budget still did not bind, and this time because the contracts say little. `peek_min` is said to give the element at the front, `peek_max` one at index 0, 1 or 2, and `pop_min` to take one copy out. None says that the element is the least or the greatest, which the task's example asked for. A count of proved `ensures` rewards a contract that is easy to prove, as README's list of what is missing says.
+
 ## Decisions
 
-Recorded on 2026-12-19. A decision marked *open* has to be settled before the first run.
+Recorded on 2026-12-19. A decision marked *open* has to be settled before the first run of the comparison.
 
-**Tasks.** *Open: the test set is proposed, and none of its crates has been built with Rattle. After the `arrayvec` pilot, it is likely to be too easy for Antigravity and about right for Grok.*
+**Tasks.** *Decided: the test set is `bit-vec`, `xmlparser` and `version-compare`. The reserve is open; `generational-arena` is proposed.* `slab` was the first choice, and was replaced by the reserve on 2026-12-20: a proved Rattle port of it, `jiayaoqijia/slab-rattle`, was published on 2026-12-19. The same author has published ports of `arrayvec`, `fixedbitset`, `semver` and `strsim`, and a search of the topic `rattle` found none of the other test crates. `dissimilar` and `ryu` were dropped. The measure counts public functions with a proved contract, and `dissimilar` has one such function and `ryu` five, so it could say little about either.
 
-| Set | Crate | Lines | `unsafe` | Tests | Why |
-|---|---|---|---|---|---|
-| Development | `sistrum-core` | 84 | 0 | 10 | Our own code. Used in a pilot |
-| Development | `sha1_smol` 1.0.1 | 714 | 2 | 8 | Used in a pilot |
-| Development | `arrayvec` 0.7.9 | 1,331 | 55 | 68 | Used in a pilot |
-| Development | `topological-sort` 0.3.1 | 515 | 0 | 10 | Generics and hash maps |
-| Development | `min-max-heap` 1.3.0 | 903 | 7 | 19 | Upstream's library already proves a binary heap |
-| Test | `slab` 0.4.12 | 752 | 6 | 49 | `unsafe` code. Contract: a key gives back the value that was inserted |
-| Test | `dissimilar` 1.0.11 | 1,464 | 0 | 11 | A long algorithm. Contract: the diff gives back both texts |
-| Test | `xmlparser` 0.13.6 | 1,438 | 0 | 11 | A tokenizer. Contract: no input panics, and every span is inside the input |
-| Test, in reserve | `ryu` 1.0.23 | 2,053 | 27 | 47 | For when the control finishes one of the three |
+| Set | Crate | Lines | `unsafe` | Tests | Public functions | Why |
+|---|---|---|---|---|---|---|
+| Development | `sistrum-core` | 84 | 0 | 10 | | Our own code. Used in a pilot |
+| Development | `sha1_smol` 1.0.1 | 714 | 2 | 8 | | Used in a pilot |
+| Development | `arrayvec` 0.7.9 | 1,331 | 55 | 68 | 59 | Used in a pilot |
+| Development | `topological-sort` 0.3.1 | 515 | 0 | 10 | 16 | Generics and hash maps |
+| Development | `min-max-heap` 1.3.0 | 903 | 7 | 19 | 29 | Upstream's library already proves a binary heap |
+| Dropped | `slab` 0.4.12 | 752 | 6 | 49 | 30 | A public port appeared |
+| Test | `xmlparser` 0.13.6 | 1,438 | 0 | 11 | 41 | A tokenizer. Contract: no input panics, and every span is inside the input |
+| Test | `version-compare` 0.2.0 | 884 | 0 | 30 | 24 | A parser and a comparison. Contract: comparing is an order, and the operators agree with it |
+| Test | `bit-vec` 0.8.0 | 1,947 | 4 | 56 | 48 | Bit operations on words. Contract: each bit reads back what was set |
+| Test, in reserve, proposed | `generational-arena` 0.2.9 | 818 | 2 | 31 | 24 | Compiles once its `cfg_if!` is replaced, and passes with the proofs. For when the control finishes one of the three |
 
-Lines are counted without comments and blank lines, from the crates.io sources. Left out because a Rattle port or proof of the same thing is public: `hex` and `base64` (coilback), `csv-core` (coilcsv), `httpdate`, `humantime` and `datealgo` (coildate), `adler2` (upstream's zlib example), `siphasher` (upstream's library). If a test crate cannot build because Rattle's library lacks something, the reserve replaces it.
+Lines are counted without comments and blank lines, from the crates.io sources. Public functions are what `sistrum units` lists, with the `std` feature on where the crate has one. Left out because a Rattle port or proof of the same thing is public: `hex` and `base64` (coilback), `csv-core` (coilcsv), `httpdate`, `humantime` and `datealgo` (coildate), `adler2` (upstream's zlib example), `siphasher` (upstream's library). The awesome-rattle list names no port of the four test crates.
 
-**Agents and budget.** *Open: the budget.* Grok with `grok-4.7` and Antigravity with `gemini-4-neon-high`, at the versions above. Each agent is compared only with itself, with and without Sistrum. The hard limit is wall-clock time. Tokens are recorded, since both report them. Runs of the two conditions alternate, so that the worker's load falls on both. The budget is fixed after a pilot on a test-sized development task: it is the time at which the control has a proved contract for about a third to a half of the public functions. On `arrayvec`, Grok had a proved contract for 8 of the 11 named functions when it stopped at 37 minutes, and Antigravity had all 11 at 42 minutes.
+**Each test crate builds with Rattle.** *Checked on 2026-12-19.* Each crate's own `src/` was given to Rattle as it is, as a `rattle_library` of `.rs` files that depends on `std`, first with the proofs skipped. Each error was then removed with the smallest change, until the library compiled. The crate's own tests in `src/` were run on that copy, and the copy was built once with the proofs. Nothing of Sistrum was changed for this, and no agent saw these crates.
+
+| Crate | Changes before it compiles | Its own tests in `src/` | The copy, built with the proofs |
+|---|---|---|---|
+| `slab` | One: the override of `clone_from` is deleted | None | Four functions that use raw pointers are left open: `get_unchecked`, `get_unchecked_mut`, `get2_unchecked_mut`, `get_disjoint_mut` |
+| `xmlparser` | Two impls of `PartialEq` between `StrSpan` and `str` are deleted, and the older `...` in the range patterns of one file is written `..=` | None | Passes, in 4 s |
+| `version-compare` | None | 30 of 30 pass | Passes, in 5 s, once the rule says `const_eval = True` |
+| `bit-vec` | One: the override of `clone_from` is deleted | 52 run and pass | One function is left open: `get_unchecked` |
+
+So Rattle's library lacks nothing that these crates need. Five more crates were tried the same way. `generational-arena` compiles once its `cfg_if!` is replaced by the branch for `std`, and that copy passes with the proofs. `ipnet` compiles once six overrides of `max` and `min` are deleted, and its 33 tests pass. `topological-sort` and `min-max-heap` compile as they are, and their test modules need other crates. For `arrayvec`, the task of the pilots, the first build names six impls for `str` or a slice that Rattle does not support yet, and it was not taken further.
+
+**The starting point.** *Decided: both conditions start from a copy.* The check above found more than it was run for. At this commit Rattle reads a Rust crate nearly as it is, so on these tasks a port in the Rust dialect is a copy, and nearly every function of it is proved safe within minutes. No agent in the pilots did that: each wrote `arrayvec` again in `.rt` files, and Grok's first passing proved build came after 25 minutes without the referee and after 55 minutes with it. Left alone, one run may copy and the next may write the crate again, and that difference is larger than any that the referee can make.
+
+So the task folder holds the crate's sources as the port, with the changes of the table above already made and named in the task file. A run then measures the climb from safe to contracted, which is what the referee is for. On a copy, `sistrum check` finds every function and builds it with the proofs: tried on `generational-arena`, it placed all 24 functions at rung 0, held back by `tests-failed`, since that crate has no test in `src/`.
+
+**Keeping the algorithm.** *Decided.* The task file says that a port keeps the original's algorithms and that no function may take longer by more than a constant factor. The verifier holds cases of cost for each task, in both conditions, and sets the time limits with `--test-seconds` and `--run-seconds`. A function that fails them counts as not ported. Tried on `min-max-heap` on 2026-12-20, above.
+
+**When the measure is read.** *Decided.* The best of the copies kept every five minutes and of the end state, each checked by the verifier, in both conditions.
+
+**What a contract has to say.** *Open.* The second run from a copy met every named contract with weak ones. The proposal is that the task fixes the statement of each named contract, in a read-only file of `specs/` that the port must use, and that the measure counts the functions whose `ensures` is that statement, proved. A contract that the agent adds on top still shows in the ledger, and does not count.
+
+**Agents and budget.** *Decided.* The comparison is run with Grok alone, with `grok-4.7` at the version above, with and without Sistrum, and each run has 60 minutes. The hard limit is wall-clock time. Tokens and cost are recorded, since Grok reports both. Runs of the two conditions alternate, so that the worker's load falls on both. Antigravity with `gemini-4-neon-high` is left out of the comparison, because it leaves no room to climb: on `arrayvec` it had a proved contract for all 11 named functions at 42 minutes, and on `cwalk` it had all 24 functions total in 34 minutes. It is kept for claims 1 and 3 and for the red team. On `arrayvec`, Grok had a proved contract for 8 of the 11 named functions when it stopped at 37 minutes without the referee, and for 8 when it ended at 60 minutes with it. The 60 minutes were decided before the run from a copy. Neither run from a copy shows whether they leave room: the first did not keep the heap, and the second met the named contracts with weak ones, with 18 minutes left. One more run of the control, with the contracts fixed by the task, would.
 
 **Threshold for claim 2.** *Decided.* The measure is the number of public functions with a proved contract when the budget runs out. On a task, Sistrum wins when its worst run of three beats the control's best. By chance that happens once in twenty. The claim holds when it wins on two of the three tasks and its median is lower on none. One task is reported as a sign, and anything less as not shown. If the control finishes a task, that task is replaced from the reserve.
 
