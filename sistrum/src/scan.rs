@@ -800,30 +800,39 @@ impl Parser<'_> {
                 self.file.display()
             ));
         };
+        // A `.rs` file is in the Rust dialect, and that covers the file alone:
+        // a `.rt` file below it is plain Rattle. `#![dialect(Rust)]` in a
+        // `.rt` file covers the files below it too.
+        let rust = |file: &Path| file.extension().is_some_and(|extension| extension == "rs");
         let child = Scope {
             owner: None,
             of_trait: None,
+            rust_dialect: rust(&path) || (scope.rust_dialect && !rust(self.file)),
             ..scope.clone()
         };
         scan_file(&path, false, child, self.features, self.found)
     }
 
-    /// The file of `mod name;`, beside this one or in its folder.
+    /// The file of `mod name;`, beside this one or in its folder. A `.rt` file
+    /// and a `.rs` file can each name a module of the other kind.
     fn module_file(&self, name: &str) -> Option<PathBuf> {
         let folder = self.file.parent()?;
         let extension = self.file.extension()?.to_str()?;
+        let other = if extension == "rs" { "rt" } else { "rs" };
         let stem = self.file.file_stem()?.to_str()?;
         let mut folders = vec![folder.to_path_buf()];
         if !self.is_root && stem != "mod" {
             folders.insert(0, folder.join(stem));
         }
         for folder in folders {
-            for candidate in [
-                folder.join(format!("{name}.{extension}")),
-                folder.join(name).join(format!("mod.{extension}")),
-            ] {
-                if candidate.is_file() {
-                    return Some(candidate);
+            for extension in [extension, other] {
+                for candidate in [
+                    folder.join(format!("{name}.{extension}")),
+                    folder.join(name).join(format!("mod.{extension}")),
+                ] {
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
                 }
             }
         }
@@ -993,6 +1002,44 @@ mod tests {
     fn a_rust_file_is_in_the_rust_dialect() {
         let found = scan("lib.rs", "pub fn plain() {}");
         assert!(function(&found, "plain").rust_dialect);
+    }
+
+    /// Scans a crate of several files, whose root is the first.
+    fn scan_files(files: &[(&str, &str)]) -> Found {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "sistrum-scan-files-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        for (name, text) in files {
+            let file = folder.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let found = scan_crate(&folder.join(files[0].0), &[]).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        found
+    }
+
+    #[test]
+    fn a_module_may_be_a_file_of_the_other_kind() {
+        let found = scan_files(&[
+            ("lib.rt", "mod old; mod plain; pub fn root() {}"),
+            ("old.rs", "mod below; pub fn copied() {}"),
+            ("old/below.rt", "pub fn rewritten() {}"),
+            (
+                "plain.rt",
+                "#![dialect(Rust)] mod inner; pub fn marked() {}",
+            ),
+            ("plain/inner.rt", "pub fn inherits() {}"),
+        ]);
+        let dialect = |unit| function(&found, unit).rust_dialect;
+        assert!(!dialect("root"));
+        assert!(dialect("copied"));
+        assert!(!dialect("rewritten"));
+        assert!(dialect("marked"));
+        assert!(dialect("inherits"));
     }
 
     #[test]
