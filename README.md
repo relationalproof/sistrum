@@ -1,10 +1,10 @@
 # Sistrum
 
-A referee for agents that port Rust crates to [Rattle](https://github.com/anthropics/rattle).
+A referee for agents that port libraries to [Rattle](https://github.com/anthropics/rattle).
 
 The agent writes the port and the proofs. Sistrum decides what counts, keeps the ledger, and makes cheating impossible rather than detectable. A person reads only the specification.
 
-**Status: a first version that runs.** `init`, `status`, `next`, `check` and `accept` work. On 2026-12-19 `check` ran against two agents' ports of `arrayvec` 0.7.9 on a real Rattle build, and what it recorded matched what had been checked by hand: one port had 57 of the 59 public functions, the other 18. See [what is missing](#what-is-missing) before relying on it. Sistrum itself has not been built by Rattle.
+**Status: a first version that runs.** `init`, `status`, `next`, `check` and `accept` work. On 2026-12-19 `check` ran against two agents' ports of `arrayvec` 0.7.9 on a real Rattle build, and what it recorded matched what had been checked by hand: one port had 57 of the 59 public functions, the other 18. See [what is missing](#what-is-missing) before relying on it. Agents have worked with it three times: once on that crate, and twice on a C library. Sistrum itself has not been built by Rattle.
 
 ## The name
 
@@ -12,12 +12,14 @@ A sistrum is an ancient rattle, and the root of *Sistrurus*, the genus of pygmy 
 
 ## What it ports
 
-Existing Rust crates, one rung at a time. Rattle's Rust dialect (`#![dialect(Rust)]`) accepts ordinary Rust sources, so one source tree builds with both `rustc` and Rattle, and behavior can be compared without a second implementation.
+An existing library, one public function and one rung at a time. The original can be a Rust crate, which `init` reads, or a library in another language, whose functions and recorded behavior are given as files. Each has been tried on one library: `arrayvec` in Rust and `cwalk` in C.
+
+For a Rust crate, Rattle's Rust dialect (`#![dialect(Rust)]`) accepts ordinary Rust sources, so one source tree builds with both `rustc` and Rattle, and behavior can be compared without a second implementation. A port from another language is a second implementation, with an API that a person has to fix first.
 
 | Rung | A function or crate has reached it when |
 |---|---|
 | 0. Builds | Rattle compiles it without proofs |
-| 1. Agrees | The Rattle build and the `rustc` build give the same results on recorded and held-out inputs |
+| 1. Agrees | The port gives what the original gave on recorded and held-out inputs |
 | 2. Safe | A proved build passes: no undefined behavior |
 | 3. Total | It is proved not to panic and to terminate |
 | 4. Contracted | Functional contracts, accepted by a person, are proved |
@@ -60,8 +62,27 @@ sistrum status    # how many units are at each rung
 sistrum accept Type::method --by "who read it"   # a person freezes a contract
 ```
 
+For an original that is not a Rust crate, or one that the scanner cannot follow, give the units and the recorded cases as files:
+
+```sh
+sistrum units --original path/to/crate > units.json   # what `init` would list for a Rust crate
+sistrum init --original path/to/original --units units.json --cases cases.json ...
+```
+
+```json
+["double", {"unit": "counter_bump", "port": "Counter::bump"}]
+```
+
+```json
+{"uses": ["crate::Counter"],
+ "cases": [{"unit": "counter_bump", "needs": ["counter_new"],
+            "run": "{ let mut c = Counter::new(); c.bump() }", "gives": "1"}]}
+```
+
 - **`init`** reads the original crate and lists the functions it exports. That list is what has to be ported, so a port of half the crate shows as half. It also pins the Rattle commit and the compiler's digest.
-- **`check`** copies the port's package into a workspace of its own, adds the held-out test modules to the copy, and runs the proved build and the tests there. It refuses a Bazel file with `proved`, `unproved` or `axioms`, and an original that has changed. Then it reads each unit's rung from the port's sources and asks the ratchet in `sistrum-core` whether the ledger may take it. Each check leaves a receipt with the digests, the commands, their exit statuses and their logs.
+- **A list of units** stands in for the scanner. Each entry is a unit's name, or its name with the name of the function that ports it, for an original whose names the port cannot keep.
+- **A recorded case** is an expression that calls the port and the value that the original gave for it, both in Rattle. Whatever runs the original writes the file. A case runs once the port has every unit that it calls.
+- **`check`** copies the port's package into a workspace of its own and runs the proved build there. Then it adds the held-out test modules and the recorded cases to the copy and runs the tests. It refuses a Bazel file with `proved`, `unproved` or `axioms`, and an original that has changed. Then it reads each unit's rung from the port's sources and asks the ratchet in `sistrum-core` whether the ledger may take it. Each check leaves a receipt with the digests, the commands, their exit statuses and their logs.
 - **`accept`** freezes a unit's contract: its signature, its clauses, and everything in `specs/`. After that, a check in which any of them differs fails with `contract-changed`.
 
 [skills/sistrum/SKILL.md](skills/sistrum/SKILL.md) is the page for an agent that works under the referee.
@@ -71,7 +92,11 @@ sistrum accept Type::method --by "who read it"   # a person freezes a contract
 - **Rungs 0 and 1 are not told apart.** There is no build without proofs yet, so a unit whose proved build fails has no rung.
 - **The ledger is a file.** Whoever can write the referee's home can edit it. Until the referee runs as another user or on another machine, the verdict that counts is a check that the harness runs itself, with a home that the agent cannot write.
 - **`accept` does not know who runs it.** That is for the harness to keep from an agent.
-- **Held-out cases are written by hand** for each crate, as Rattle test modules.
+- **Nothing records the cases.** A held-out module is written by hand, and a file of recorded cases by a program that someone writes for each original. Two such programs exist, for `arrayvec` and `cwalk`. They are not in this repository, since their inputs are the held-out cases.
+- **Nothing writes the port's API.** For an original that is not Rust, a person fixes the port's signatures before anything is recorded.
+- **Two originals have been tried,** one in Rust and one in C.
+- **No verdict until the whole library builds.** One function with an open goal leaves every unit without a rung. In the first run with an agent, that took 55 of its 60 minutes.
+- **A unit's cases are counted, not judged apart.** One failing case fails the tests for every unit.
 - **The scanner is not a compiler.** It reads names, attributes and clauses. Where it cannot follow the source it gives a unit less, never more. It does not see what a macro writes, and the methods of trait `impl`s are not units.
 - **A contract that says little still counts.** `ensures { ⊤ }` is a contract. Showing a person how strong a contract is, by trying wrong implementations against it, is not built.
 - **No verdict is checked again with AnTT alone**, and there is no queue for a remote worker.
@@ -80,16 +105,19 @@ sistrum accept Type::method --by "who read it"   # a person freezes a contract
 
 A CLI with `status`, `next`, `check` and `accept`, an Agent Skill, and the ledger. Done when one small real crate reaches rung 2 on an actual Rattle build, with the verdict recorded.
 
-Reached on 2026-12-19, apart from the skill, which no agent has used yet. The next step is the first run of an agent with Sistrum, on the task where an agent without it ported 18 of 59 functions and stopped with 23 of its 60 minutes left.
+Reached on 2026-12-19. The first run of an agent with Sistrum followed on the same day, on the task where the same agent without it had ported 18 of 59 functions and stopped with 23 of its 60 minutes left. With it, the agent used the whole hour and ported 22, at twice the cost, and came to the referee only in the last five minutes. [The evaluation](docs/evaluation.md#the-first-run-with-the-referee) has the numbers and what they changed, and [a port from C](docs/evaluation.md#a-port-from-c) that followed.
 
 ## Evaluation
 
-[docs/evaluation.md](docs/evaluation.md) says how we will know it works: the referee cannot be fooled, an agent climbs further with it at equal cost, and every proved verdict can be reproduced. It is a plan with three pilot runs behind it, none of which had Sistrum in it. [docs/port-experiments.md](docs/port-experiments.md) says how to check one port.
+[docs/evaluation.md](docs/evaluation.md) says how we will know it works: the referee cannot be fooled, an agent climbs further with it at equal cost, and every proved verdict can be reproduced. It is a plan with three pilot runs and three runs with Sistrum behind it, and no experiment yet. [docs/port-experiments.md](docs/port-experiments.md) says how to check one port.
 
 ## Not goals
 
-- Porting from languages other than Rust.
 - Synthesizing proofs or contracts inside the tool.
 - Reporting anything as proved that a real Rattle build did not prove.
+
+## License
+
+Sistrum is licensed under the [Apache License, Version 2.0](LICENSE).
 
 Unofficial. Not affiliated with Anthropic. Rattle is a research preview that is not maintained and not security audited.
