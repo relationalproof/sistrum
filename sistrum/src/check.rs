@@ -1,6 +1,7 @@
 //! `sistrum check`: build a clean copy of the port, see what each unit has
 //! reached, and let the ratchet decide whether the ledger may take it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,7 +11,7 @@ use serde::Serialize;
 use sistrum_core::{Digest, Entry, Ruling, Rung, rule};
 
 use crate::cases;
-use crate::ladder::{Blocker, Build, reached};
+use crate::ladder::{Agreement, Blocker, Build, reached};
 use crate::scan::{Function, scan_crate};
 use crate::store::{self, Config};
 
@@ -38,6 +39,9 @@ pub struct UnitReport {
     pub rung: Option<u8>,
     pub blocker: &'static str,
     pub ruling: &'static str,
+    /// How many of the unit's recorded cases failed, when the tests failed
+    /// and the cases say which units are the cause.
+    pub cases_failed: usize,
 }
 
 /// The whole result, which is also the receipt that is kept.
@@ -131,7 +135,7 @@ pub fn check(home: &Path) -> Result<Report, String> {
     // The recorded cases are read even when there is nothing to add them to,
     // so that the ledger says which units have any.
     let mut recorded = Vec::new();
-    let mut case_counts = std::collections::BTreeMap::new();
+    let mut case_counts = BTreeMap::new();
     for path in &config.cases {
         let cases = cases::read(path, &config.units)?;
         cases.count_into(&mut case_counts);
@@ -155,17 +159,13 @@ pub fn check(home: &Path) -> Result<Report, String> {
             &fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?,
         );
     }
-    let mut cases_run = 0;
+    let ready: Vec<Vec<usize>> = recorded.iter().map(|cases| cases.ready(&ported)).collect();
     for (at, cases) in recorded.iter().enumerate() {
-        let (module, ready) = cases.module(at + 1, &ported);
-        held.push_str(&module.unwrap_or_default());
-        cases_run += ready;
+        held.push_str(&cases.module(at + 1, &ready[at]).unwrap_or_default());
     }
-    let cases_left_out = recorded
-        .iter()
-        .map(|cases| cases.cases.len())
-        .sum::<usize>()
-        - cases_run;
+    // Counted once the tests have run.
+    let mut cases_run = 0;
+    let mut cases_left_out = 0;
 
     let number = ledger.checks + 1;
     let receipts = home.join("receipts");
@@ -173,27 +173,60 @@ pub fn check(home: &Path) -> Result<Report, String> {
     let mut steps = Vec::new();
     let mut feedback = Vec::new();
     let mut build = Build {
+        compiles: false,
         proved: false,
-        agrees: false,
     };
+    // Until the tests have run and passed, no unit is known to agree.
+    let mut agreement = Agreements::none();
     if root.is_some() && forbidden.is_empty() {
         let library = format!("//{}:{}", config.package, config.library);
         let step = run(
             &config,
             &workspace,
             &["build", &library],
+            "",
             &receipts.join(format!("{number}.build.log")),
         )?;
         build.proved = step.exit == 0;
+        build.compiles = build.proved;
         if !build.proved {
             failures.push(Failure {
-                code: "build-failed",
+                code: "not-proved",
                 message: format!("`{}` exited with {}", step.command, step.exit),
             });
             feedback.extend(telling_lines(&step.log, &["error", "    goal", "  -->"]));
         }
         steps.push(step);
-        match (&config.test, build.proved) {
+        // Without a proved build, the same sources with their proofs skipped
+        // still show whether the port compiles and whether it agrees. The
+        // rules are changed in the referee's copy only.
+        let skipped = if build.proved {
+            ""
+        } else {
+            skip_proofs(&copy)?;
+            let step = run(
+                &config,
+                &workspace,
+                &["build", &library],
+                UNPROVED,
+                &receipts.join(format!("{number}.unproved.log")),
+            )?;
+            build.compiles = step.exit == 0;
+            if !build.compiles {
+                failures.push(Failure {
+                    code: "build-failed",
+                    message: format!("`{}` exited with {}", step.command, step.exit),
+                });
+                for line in telling_lines(&step.log, &["error", "  -->"]) {
+                    if !feedback.contains(&line) {
+                        feedback.push(line);
+                    }
+                }
+            }
+            steps.push(step);
+            UNPROVED
+        };
+        match (&config.test, build.compiles) {
             (Some(test), true) => {
                 if let Some(root) = &root {
                     let mut text = fs::read_to_string(root)
@@ -212,13 +245,24 @@ pub fn check(home: &Path) -> Result<Report, String> {
                         "--test_output=errors",
                         &test,
                     ],
+                    skipped,
                     &receipts.join(format!("{number}.test.log")),
                 )?;
-                build.agrees = step.exit == 0;
-                if !build.agrees {
+                cases_run = ready.iter().map(Vec::len).sum();
+                cases_left_out = recorded
+                    .iter()
+                    .map(|cases| cases.cases.len())
+                    .sum::<usize>()
+                    - cases_run;
+                if step.exit == 0 {
+                    agreement = Agreements::all();
+                } else {
+                    let log = fs::read_to_string(&step.log).unwrap_or_default();
+                    agreement =
+                        Agreements::read(&log, &recorded, &ready, !config.held_out.is_empty());
                     failures.push(Failure {
                         code: "tests-failed",
-                        message: format!("`{}` exited with {}", step.command, step.exit),
+                        message: agreement.said(&step.command, step.exit),
                     });
                     feedback.extend(telling_lines(
                         &step.log,
@@ -250,7 +294,13 @@ pub fn check(home: &Path) -> Result<Report, String> {
         let function = weakest(&matches);
         let contract = contract_digest(&matches, &specs_digest);
         let accepted = old.contract.as_deref().and_then(store::from_hex);
-        let (rung, blocker) = reached(build, function.as_ref(), contract, accepted);
+        let (rung, blocker) = reached(
+            build,
+            agreement.of(name),
+            function.as_ref(),
+            contract,
+            accepted,
+        );
         // A unit whose accepted contract was replaced by another is as far
         // up as before, with a different contract: the ratchet then says
         // that the contract changed, and not that a rung was lost.
@@ -301,6 +351,7 @@ pub fn check(home: &Path) -> Result<Report, String> {
                 blocker.code()
             },
             ruling: ruling_word,
+            cases_failed: agreement.failed(name),
         });
     }
     if refused > 0 {
@@ -311,6 +362,10 @@ pub fn check(home: &Path) -> Result<Report, String> {
             ),
         });
     }
+
+    // Two builds of the same sources say the same things.
+    let mut seen = BTreeSet::new();
+    feedback.retain(|line| seen.insert(line.clone()));
 
     let passed = failures.is_empty();
     ledger.units = next;
@@ -341,6 +396,185 @@ pub fn check(home: &Path) -> Result<Report, String> {
     };
     store::write_json(&receipt, &report)?;
     Ok(report)
+}
+
+/// What the tests say of each unit.
+struct Agreements {
+    /// Every test passed.
+    all: bool,
+    /// How many recorded cases failed for each unit.
+    failed: BTreeMap<String, usize>,
+    /// The units that have a recorded case which ran.
+    judged: BTreeSet<String>,
+    /// The log has one result for every case that ran, and nothing else
+    /// about the referee's cases. Without that, no unit is taken to agree.
+    whole: bool,
+    /// Only recorded cases with a unit failed, so a unit that none of them
+    /// is about is known to agree as well.
+    accounted: bool,
+}
+
+impl Agreements {
+    fn none() -> Agreements {
+        Agreements {
+            all: false,
+            failed: BTreeMap::new(),
+            judged: BTreeSet::new(),
+            whole: false,
+            accounted: false,
+        }
+    }
+
+    fn all() -> Agreements {
+        Agreements {
+            all: true,
+            ..Agreements::none()
+        }
+    }
+
+    /// Reads the log of a test run that failed.
+    ///
+    /// A unit with recorded cases is judged by them: it agrees if they all
+    /// passed, whatever else failed. That holds only if the referee's own
+    /// evidence is whole and has no failure that it cannot place: the run
+    /// ended in time, each case that ran has one result, the log names no
+    /// other case, no case without a unit failed, no test failed that could
+    /// be one of the referee's held-out tests (`held_out`), and some test is
+    /// said to have failed.
+    ///
+    /// A unit with no recorded case that ran agrees only if the failing
+    /// cases account for the whole failure, which they do not when a test of
+    /// the port fails too.
+    fn read(
+        log: &str,
+        recorded: &[cases::Cases],
+        ready: &[Vec<usize>],
+        held_out: bool,
+    ) -> Agreements {
+        let results = cases::Results::read(log);
+        let ran = |file: usize, case: usize| {
+            file >= 1
+                && case >= 1
+                && ready
+                    .get(file - 1)
+                    .is_some_and(|ready| ready.contains(&(case - 1)))
+        };
+        let mut whole = !results.timed_out
+            && results.named().all(|(file, case)| ran(*file, *case))
+            && !(held_out && results.other_failed);
+        let mut failed = BTreeMap::new();
+        let mut judged = BTreeSet::new();
+        for (file, cases) in recorded.iter().enumerate() {
+            for at in &ready[file] {
+                let unit = &cases.cases[*at].unit;
+                judged.extend(unit.clone());
+                match (results.verdict(file + 1, at + 1), unit) {
+                    (Some(true), _) => {}
+                    (Some(false), Some(unit)) => *failed.entry(unit.clone()).or_default() += 1,
+                    // A case without a unit that failed, or one without a clear result.
+                    _ => whole = false,
+                }
+            }
+        }
+        // A run that failed with no test said to fail is not explained.
+        whole &= results.other_failed || !failed.is_empty();
+        Agreements {
+            all: false,
+            accounted: whole && !results.other_failed,
+            failed,
+            judged,
+            whole,
+        }
+    }
+
+    fn of(&self, unit: &str) -> Agreement {
+        if self.all {
+            Agreement::Agrees
+        } else if !self.whole {
+            Agreement::TestsFailed
+        } else if self.failed.contains_key(unit) {
+            Agreement::CasesFailed
+        } else if self.judged.contains(unit) || self.accounted {
+            Agreement::Agrees
+        } else {
+            Agreement::TestsFailed
+        }
+    }
+
+    fn failed(&self, unit: &str) -> usize {
+        self.failed.get(unit).copied().unwrap_or(0)
+    }
+
+    /// What failed, for the check's report.
+    fn said(&self, command: &str, exit: i32) -> String {
+        if self.failed.is_empty() {
+            return format!("`{command}` exited with {exit}");
+        }
+        let units: Vec<&str> = self.failed.keys().map(String::as_str).collect();
+        format!(
+            "recorded cases fail for {} unit(s): {}{}",
+            units.len(),
+            units.join(", "),
+            if self.accounted {
+                ""
+            } else if self.whole {
+                ". Other tests fail too, so a unit with no recorded case is not taken to agree"
+            } else {
+                ". The recorded cases do not account for the failure, so no unit is taken to agree"
+            }
+        )
+    }
+}
+
+/// What a step's command says after a build with the proofs skipped.
+const UNPROVED: &str = ", with `proved = False`";
+
+/// Adds `proved = False` to every Rattle rule in the copy's Bazel files.
+fn skip_proofs(copy: &Path) -> Result<(), String> {
+    for file in store::files_under(copy)? {
+        let name = file
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string());
+        if !matches!(name.as_deref(), Some("BUILD.bazel" | "BUILD")) {
+            continue;
+        }
+        let path = copy.join(&file);
+        let text =
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        fs::write(&path, with_proofs_skipped(&text))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// A Bazel file's text with `proved = False` as the first argument of each
+/// call of a Rattle rule.
+fn with_proofs_skipped(text: &str) -> String {
+    const RULES: [&str; 3] = ["rattle_library", "rattle_test", "rattle_binary"];
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((at, rule)) = RULES
+        .iter()
+        .filter_map(|rule| rest.find(rule).map(|at| (at, *rule)))
+        .min()
+    {
+        let after = at + rule.len();
+        out.push_str(&rest[..after]);
+        let named_before = rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '"');
+        let call = rest[after..].trim_start_matches([' ', '\t']);
+        rest = &rest[after..];
+        if !named_before && call.starts_with('(') {
+            let open = rest.len() - call.len() + 1;
+            out.push_str(&rest[..open]);
+            out.push_str("proved = False, ");
+            rest = &rest[open..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The Rattle commit and the compiler's digest. If the configuration pins
@@ -431,7 +665,13 @@ fn write_workspace(config: &Config, workspace: &Path) -> Result<(), String> {
 }
 
 /// Runs Bazel in the referee's workspace, with its output in a log.
-fn run(config: &Config, workspace: &Path, arguments: &[&str], log: &Path) -> Result<Step, String> {
+fn run(
+    config: &Config,
+    workspace: &Path,
+    arguments: &[&str],
+    note: &str,
+    log: &Path,
+) -> Result<Step, String> {
     let program = config
         .bazel
         .clone()
@@ -448,7 +688,7 @@ fn run(config: &Config, workspace: &Path, arguments: &[&str], log: &Path) -> Res
         .status()
         .map_err(|error| format!("{}: {error}", program.display()))?;
     Ok(Step {
-        command: format!("bazel {}", arguments.join(" ")),
+        command: format!("bazel {}{note}", arguments.join(" ")),
         // A command that a signal ended has no exit status.
         exit: status.code().unwrap_or(-1),
         milliseconds: started.elapsed().as_millis(),
@@ -498,4 +738,24 @@ fn contract_digest(matches: &[&Function], specs: &Digest) -> Option<Digest> {
 
 fn relative(path: &Path, base: &Path) -> PathBuf {
     path.strip_prefix(base).unwrap_or(path).to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_rattle_rule_gets_its_proofs_skipped() {
+        let text = "load(\"@rattle//bazel:rules.bzl\", \"rattle_library\", \"rattle_test\")\n\n\
+                    rattle_library(\n    name = \"counter\",\n)\n\n\
+                    rattle_test (name = \"counter_test\", crate = \":counter\")\n\
+                    my_rattle_library(name = \"other\")\n";
+        assert_eq!(
+            with_proofs_skipped(text),
+            "load(\"@rattle//bazel:rules.bzl\", \"rattle_library\", \"rattle_test\")\n\n\
+             rattle_library(proved = False, \n    name = \"counter\",\n)\n\n\
+             rattle_test (proved = False, name = \"counter_test\", crate = \":counter\")\n\
+             my_rattle_library(name = \"other\")\n"
+        );
+    }
 }

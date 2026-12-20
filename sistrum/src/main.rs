@@ -377,6 +377,8 @@ fn advice(blocker: &str) -> &'static str {
         NotPorted,
         BuildFailed,
         TestsFailed,
+        CasesFailed,
+        NotProved,
         RustDialect,
         NotTotal,
         NoContract,

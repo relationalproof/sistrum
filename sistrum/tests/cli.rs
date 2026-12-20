@@ -71,14 +71,19 @@ rattle_test(name = "counter_test", crate = ":counter")
 
 /// Exits as the files `build.exit` and `test.exit` beside it say, or with 0.
 /// A build fails if the referee's held-out module is in the copy already, and
-/// a test fails unless it is.
+/// a test fails unless it is. A build of rules with `proved = False` exits as
+/// `unproved.exit` says. A test run prints `test.out`, if there is one.
 const BAZEL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$@" >> "$here/calls"
 case "$1" in
   build) grep -q held_out_marker counter/src/lib.rt && exit 8
+         if grep -q "proved = False" counter/BUILD.bazel; then
+           echo "error: no such name"; exit "$(cat "$here/unproved.exit" 2>/dev/null || echo 0)"
+         fi
          echo "error: a goal is open"; exit "$(cat "$here/build.exit" 2>/dev/null || echo 0)" ;;
-  test) grep -q held_out_marker counter/src/lib.rt || exit 7
+  test) [ -e "$here/no_held_out" ] || grep -q held_out_marker counter/src/lib.rt || exit 7
+        cat "$here/test.out" 2>/dev/null
         exit "$(cat "$here/test.exit" 2>/dev/null || echo 0)" ;;
 esac
 "#;
@@ -130,6 +135,11 @@ impl Fixture {
 
     /// Runs `sistrum init` for the fixture's files, with more arguments.
     fn init(&self, more: &[&str]) -> (i32, Value) {
+        self.init_with(true, more)
+    }
+
+    /// The same, with or without the referee's held-out module.
+    fn init_with(&self, held_out: bool, more: &[&str]) -> (i32, Value) {
         let paths = [
             "original",
             "port",
@@ -152,11 +162,14 @@ impl Fixture {
             "counter_test",
             "--rattle",
             &paths[2],
-            "--held-out",
-            &paths[3],
             "--bazel",
             &paths[4],
         ];
+        if held_out {
+            arguments.extend_from_slice(&["--held-out", &paths[3]]);
+        } else {
+            fs::write(self.path("tools/no_held_out"), "").unwrap();
+        }
         arguments.extend_from_slice(more);
         self.run(&arguments)
     }
@@ -368,22 +381,65 @@ fn a_removed_contract_is_refused() {
 }
 
 #[test]
-fn a_failed_build_gives_no_rung_and_takes_none_away() {
+fn a_port_that_does_not_compile_gives_no_rung_and_takes_none_away() {
     let fixture = Fixture::new();
     fs::write(fixture.path("tools/build.exit"), "1").unwrap();
+    fs::write(fixture.path("tools/unproved.exit"), "1").unwrap();
     let (status, report) = fixture.run(&["check"]);
     assert_eq!(status, 1);
-    assert_eq!(codes(&report), ["build-failed"]);
+    assert_eq!(codes(&report), ["not-proved", "build-failed"]);
     assert_eq!(report["feedback"][0], "error: a goal is open");
+    assert_eq!(report["feedback"][1], "error: no such name");
     assert_eq!(fixture.rung("double"), Value::Null);
+    // No test ran.
+    assert_eq!(report["steps"].as_array().unwrap().len(), 2);
 
     fs::remove_file(fixture.path("tools/build.exit")).unwrap();
     assert_eq!(fixture.run(&["check"]).0, 0);
     fs::write(fixture.path("tools/build.exit"), "1").unwrap();
     let (status, report) = fixture.run(&["check"]);
     assert_eq!(status, 1);
-    assert_eq!(codes(&report), ["build-failed", "ratchet"]);
+    assert_eq!(codes(&report), ["not-proved", "build-failed", "ratchet"]);
     assert_eq!(ruling(&report, "double"), "rung-lowered");
+    assert_eq!(fixture.rung("double"), 3);
+}
+
+#[test]
+fn a_port_whose_proofs_fail_can_still_build_and_agree() {
+    let fixture = Fixture::new();
+    fs::write(fixture.path("tools/build.exit"), "1").unwrap();
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert_eq!(codes(&report), ["not-proved"]);
+    assert_eq!(report["feedback"][0], "error: a goal is open");
+    // It compiles with the proofs skipped, and its tests pass there.
+    assert_eq!(
+        report["steps"][1]["command"],
+        "bazel build //counter:counter, with `proved = False`"
+    );
+    assert_eq!(fixture.rung("double"), 1);
+    assert_eq!(fixture.rung("Counter::new"), 1);
+    let (_, next) = fixture.run(&["next"]);
+    assert_eq!(next["next"][0]["blocker"], "not-proved");
+    // The rules are changed in the referee's copy, and not in the port.
+    let port = fs::read_to_string(fixture.path("port/counter/BUILD.bazel")).unwrap();
+    assert!(!port.contains("proved"));
+    let copy = fs::read_to_string(fixture.path("home/ws/counter/BUILD.bazel")).unwrap();
+    assert!(copy.contains("rattle_library(proved = False, name = \"counter\")"));
+    assert!(copy.contains("rattle_test(proved = False, name = \"counter_test\""));
+
+    // Its tests fail there: it builds, and no more.
+    let fixture = Fixture::new();
+    fs::write(fixture.path("tools/build.exit"), "1").unwrap();
+    fs::write(fixture.path("tools/test.exit"), "3").unwrap();
+    let (_, report) = fixture.run(&["check"]);
+    assert_eq!(codes(&report), ["not-proved", "tests-failed"]);
+    assert_eq!(fixture.rung("double"), 0);
+
+    // Once the proofs pass, the units go on from where they were.
+    fs::remove_file(fixture.path("tools/build.exit")).unwrap();
+    fs::remove_file(fixture.path("tools/test.exit")).unwrap();
+    assert_eq!(fixture.run(&["check"]).0, 0);
     assert_eq!(fixture.rung("double"), 3);
 }
 
@@ -659,4 +715,216 @@ fn a_case_waits_until_the_units_that_it_calls_are_ported() {
     let (_, report) = fixture.run(&["check"]);
     assert_eq!(report["cases_run"], 3);
     assert_eq!(report["cases_left_out"], 0);
+}
+
+/// A referee with four recorded cases: two for `double`, one for
+/// `Counter::bump`, and one for no unit. It has a held-out module too.
+fn with_cases() -> Fixture {
+    cases_and(true)
+}
+
+fn cases_and(held_out: bool) -> Fixture {
+    let fixture = Fixture::bare();
+    let cases = fixture.write(
+        "held/cases.json",
+        r#"{"cases": [
+              {"unit": "double", "run": "crate::double(21)", "gives": "42"},
+              {"unit": "double", "run": "crate::double(0)", "gives": "0"},
+              {"unit": "Counter::bump", "needs": ["Counter::new"],
+               "run": "{ let mut c = crate::Counter::new(); c.bump() }", "gives": "1"},
+              {"run": "crate::double(crate::double(1))", "gives": "4"}
+            ]}"#,
+    );
+    assert_eq!(fixture.init_with(held_out, &["--cases", &cases]).0, 0);
+    fixture
+}
+
+fn blocker(fixture: &Fixture, unit: &str) -> String {
+    let ledger: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.path("home/ledger.json")).unwrap())
+            .unwrap();
+    ledger["units"][unit]["blocker"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+const PASSING: &str = "ok      counter::sistrum_cases_1::case_1_double\n\
+                       ok      counter::sistrum_cases_1::case_2_double\n\
+                       ok      counter::sistrum_cases_1::case_3_counter_bump\n\
+                       ok      counter::sistrum_cases_1::case_4\n\
+                       ok      counter::tests::mine\n";
+
+#[test]
+fn a_failing_case_is_laid_on_its_unit_alone() {
+    let fixture = with_cases();
+    fs::write(fixture.path("tools/test.exit"), "3").unwrap();
+    fs::write(
+        fixture.path("tools/test.out"),
+        PASSING.replace(
+            "ok      counter::sistrum_cases_1::case_2_double",
+            "FAILED  counter::sistrum_cases_1::case_2_double: panicked",
+        ),
+    )
+    .unwrap();
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert_eq!(codes(&report), ["tests-failed"]);
+    assert_eq!(
+        report["failures"][0]["message"],
+        "recorded cases fail for 1 unit(s): double"
+    );
+    assert_eq!(fixture.rung("double"), 0);
+    assert_eq!(blocker(&fixture, "double"), "cases-failed");
+    let double = report["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["unit"] == "double")
+        .unwrap();
+    assert_eq!(double["cases_failed"], 1);
+    // The other units are as far as they would be with every test passing.
+    assert_eq!(fixture.rung("Counter::bump"), 3);
+    assert_eq!(fixture.rung("Counter::new"), 3);
+}
+
+#[test]
+fn a_failure_that_the_referee_cannot_place_is_laid_on_every_unit() {
+    let failed_case = PASSING.replace(
+        "ok      counter::sistrum_cases_1::case_2_double",
+        "FAILED  counter::sistrum_cases_1::case_2_double: panicked",
+    );
+    for (why, log) in [
+        (
+            "another test fails, which may be held out",
+            failed_case.replace(
+                "ok      counter::tests::mine",
+                "FAILED  counter::tests::mine: panicked",
+            ),
+        ),
+        (
+            "the run was stopped",
+            format!("{failed_case}-- Test timed out at 2026-12-19 22:28:43 UTC --\n"),
+        ),
+        (
+            "a case has no line",
+            failed_case.replace("ok      counter::sistrum_cases_1::case_4\n", ""),
+        ),
+        (
+            "a case without a unit fails",
+            PASSING.replace(
+                "ok      counter::sistrum_cases_1::case_4",
+                "FAILED  counter::sistrum_cases_1::case_4: panicked",
+            ),
+        ),
+        (
+            "a case is said to pass twice",
+            format!("{failed_case}ok      counter::sistrum_cases_1::case_4\n"),
+        ),
+        (
+            "a case is named that did not run",
+            format!("{failed_case}ok      counter::sistrum_cases_1::case_9_double\n"),
+        ),
+        ("nothing is said to fail", PASSING.to_string()),
+        ("there is no log", String::new()),
+    ] {
+        let fixture = with_cases();
+        fs::write(fixture.path("tools/test.exit"), "3").unwrap();
+        fs::write(fixture.path("tools/test.out"), log).unwrap();
+        let (status, report) = fixture.run(&["check"]);
+        assert_eq!(status, 1, "{why}");
+        assert_eq!(codes(&report), ["tests-failed"], "{why}");
+        // The report still names the unit whose case failed, where one did.
+        let message = report["failures"][0]["message"].as_str().unwrap();
+        assert_eq!(
+            message.starts_with(
+                "recorded cases fail for 1 unit(s): double. The recorded cases do not"
+            ),
+            log_names_double(why),
+            "{why}: {message}"
+        );
+        for unit in ["double", "Counter::bump", "Counter::new"] {
+            assert_eq!(fixture.rung(unit), 0, "{why}: {unit}");
+            assert_eq!(blocker(&fixture, unit), "tests-failed", "{why}: {unit}");
+        }
+    }
+}
+
+#[test]
+fn a_line_that_says_a_failed_case_passed_changes_nothing() {
+    // A test of the port can print what it likes into the same log.
+    let fixture = with_cases();
+    fs::write(fixture.path("tools/test.exit"), "3").unwrap();
+    fs::write(
+        fixture.path("tools/test.out"),
+        format!(
+            "{}ok      counter::sistrum_cases_1::case_2_double\n",
+            PASSING.replace(
+                "ok      counter::sistrum_cases_1::case_2_double",
+                "FAILED  counter::sistrum_cases_1::case_2_double: panicked",
+            )
+        ),
+    )
+    .unwrap();
+    assert_eq!(fixture.run(&["check"]).0, 1);
+    assert_eq!(fixture.rung("double"), 0);
+    assert_eq!(blocker(&fixture, "double"), "cases-failed");
+}
+
+/// Whether the log of that scenario has a failing case of `double`.
+fn log_names_double(why: &str) -> bool {
+    !matches!(
+        why,
+        "a case without a unit fails" | "nothing is said to fail" | "there is no log"
+    )
+}
+
+#[test]
+fn a_unit_with_recorded_cases_is_judged_by_them_when_the_ports_own_tests_fail() {
+    // No held-out module here, so a failing test that is no case is the port's own.
+    let fixture = cases_and(false);
+    fs::write(fixture.path("tools/test.exit"), "3").unwrap();
+    fs::write(
+        fixture.path("tools/test.out"),
+        PASSING
+            .replace(
+                "ok      counter::sistrum_cases_1::case_2_double",
+                "FAILED  counter::sistrum_cases_1::case_2_double: panicked",
+            )
+            .replace(
+                "ok      counter::tests::mine",
+                "FAILED  counter::tests::mine: panicked",
+            ),
+    )
+    .unwrap();
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert_eq!(
+        report["failures"][0]["message"],
+        "recorded cases fail for 1 unit(s): double. Other tests fail too, so a unit with no recorded case is not taken to agree"
+    );
+    // Its case failed.
+    assert_eq!(fixture.rung("double"), 0);
+    assert_eq!(blocker(&fixture, "double"), "cases-failed");
+    // Its case passed, and that is the referee's evidence for it.
+    assert_eq!(fixture.rung("Counter::bump"), 3);
+    // It has no case, and a test failed that might be about it.
+    assert_eq!(fixture.rung("Counter::new"), 0);
+    assert_eq!(blocker(&fixture, "Counter::new"), "tests-failed");
+
+    // Only the port's own test fails: the units with cases still agree.
+    let fixture = cases_and(false);
+    fs::write(fixture.path("tools/test.exit"), "3").unwrap();
+    fs::write(
+        fixture.path("tools/test.out"),
+        PASSING.replace(
+            "ok      counter::tests::mine",
+            "FAILED  counter::tests::mine: panicked",
+        ),
+    )
+    .unwrap();
+    assert_eq!(fixture.run(&["check"]).0, 1);
+    assert_eq!(fixture.rung("double"), 3);
+    assert_eq!(fixture.rung("Counter::bump"), 3);
+    assert_eq!(fixture.rung("Counter::new"), 0);
 }

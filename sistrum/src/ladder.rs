@@ -8,10 +8,21 @@ use crate::scan::Function;
 /// What one check saw of the whole port.
 #[derive(Clone, Copy)]
 pub struct Build {
+    /// The library compiles: with its proofs, or at least with them skipped.
+    pub compiles: bool,
     /// The proved build of the library passed.
     pub proved: bool,
+}
+
+/// What the tests say of one unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Agreement {
     /// The port's tests and the referee's held-out cases passed.
-    pub agrees: bool,
+    Agrees,
+    /// Tests failed, and nothing says that this unit is not the cause.
+    TestsFailed,
+    /// Only recorded cases failed, and some of them are this unit's.
+    CasesFailed,
 }
 
 /// What blocks a unit's next rung. The words are part of the interface.
@@ -20,6 +31,8 @@ pub enum Blocker {
     NotPorted,
     BuildFailed,
     TestsFailed,
+    CasesFailed,
+    NotProved,
     RustDialect,
     NotTotal,
     NoContract,
@@ -33,6 +46,8 @@ impl Blocker {
             Blocker::NotPorted => "not-ported",
             Blocker::BuildFailed => "build-failed",
             Blocker::TestsFailed => "tests-failed",
+            Blocker::CasesFailed => "cases-failed",
+            Blocker::NotProved => "not-proved",
             Blocker::RustDialect => "rust-dialect",
             Blocker::NotTotal => "not-total",
             Blocker::NoContract => "no-contract",
@@ -47,11 +62,15 @@ impl Blocker {
             Blocker::NotPorted => {
                 "Port it: the original has this public function and the port does not."
             }
-            Blocker::BuildFailed => {
-                "Make the proved build pass. Run `sistrum check` for the open goals."
-            }
+            Blocker::BuildFailed => "Make the library compile. Run `sistrum check` for the errors.",
             Blocker::TestsFailed => {
                 "Make the tests pass. The referee's held-out cases run with them."
+            }
+            Blocker::CasesFailed => {
+                "Make it give what the original gives: the referee's recorded cases for it fail."
+            }
+            Blocker::NotProved => {
+                "Make the proved build pass. Run `sistrum check` for the open goals."
             }
             Blocker::RustDialect => {
                 "Move it out of `#![dialect(Rust)]`, so that the build proves it cannot panic."
@@ -73,6 +92,7 @@ impl Blocker {
 /// a person accepted, if one was.
 pub fn reached(
     build: Build,
+    agreement: Agreement,
     function: Option<&Function>,
     contract: Option<Digest>,
     accepted: Option<Digest>,
@@ -80,11 +100,16 @@ pub fn reached(
     let Some(function) = function else {
         return (None, Blocker::NotPorted);
     };
-    if !build.proved {
+    if !build.compiles {
         return (None, Blocker::BuildFailed);
     }
-    if !build.agrees {
-        return (Some(Rung::Builds), Blocker::TestsFailed);
+    match agreement {
+        Agreement::Agrees => {}
+        Agreement::TestsFailed => return (Some(Rung::Builds), Blocker::TestsFailed),
+        Agreement::CasesFailed => return (Some(Rung::Builds), Blocker::CasesFailed),
+    }
+    if !build.proved {
+        return (Some(Rung::Agrees), Blocker::NotProved);
     }
     if function.rust_dialect {
         return (Some(Rung::Safe), Blocker::RustDialect);

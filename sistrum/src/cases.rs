@@ -87,17 +87,11 @@ impl Cases {
     /// is in the Rust dialect and its tests are partial, so that a case needs
     /// no proof of its own: it only has to run and give the recorded value.
     ///
-    /// Only the cases whose units are all `ported` are in it. Gives the
-    /// module, if any case is, and how many cases are in it.
-    pub fn module(&self, number: usize, ported: &dyn Fn(&str) -> bool) -> (Option<String>, usize) {
-        let ready: Vec<(usize, &Case)> = self
-            .cases
-            .iter()
-            .enumerate()
-            .filter(|(_, case)| case.called().all(|unit| ported(unit)))
-            .collect();
+    /// Only the cases at `ready` are in it, and each keeps the number that
+    /// it has in the file. Nothing if no case is ready.
+    pub fn module(&self, number: usize, ready: &[usize]) -> Option<String> {
         if ready.is_empty() {
-            return (None, 0);
+            return None;
         }
         let mut text = format!(
             "\n// Added by the referee, not by the port: recorded cases.\n#[cfg(test)]\nmod sistrum_cases_{number} {{\n    #![dialect(Rust)]\n\n"
@@ -105,7 +99,8 @@ impl Cases {
         for path in &self.uses {
             text.push_str(&format!("    use {};\n", path.trim()));
         }
-        for (at, case) in &ready {
+        for at in ready {
+            let case = &self.cases[*at];
             text.push_str(&format!(
                 "\n    #[partial]\n    #[test]\n    fn {}() {{\n        let ran = {};\n        let gave = {};\n        assert!(ran == gave);\n    }}\n",
                 test_name(at + 1, case.unit.as_deref()),
@@ -114,8 +109,85 @@ impl Cases {
             ));
         }
         text.push_str("}\n");
-        (Some(text), ready.len())
+        Some(text)
     }
+
+    /// Where the cases are whose units are all `ported`.
+    pub fn ready(&self, ported: &dyn Fn(&str) -> bool) -> Vec<usize> {
+        (0..self.cases.len())
+            .filter(|at| self.cases[*at].called().all(|unit| ported(unit)))
+            .collect()
+    }
+}
+
+/// What a test log says of the referee's cases.
+#[derive(Default)]
+pub struct Results {
+    /// For a case, by its file's number and its own: how often the log says
+    /// that it passed, and how often that it failed.
+    said: BTreeMap<(usize, usize), (u32, u32)>,
+    /// A test that is not one of the referee's cases failed.
+    pub other_failed: bool,
+    /// The test run was stopped at its time limit.
+    pub timed_out: bool,
+}
+
+impl Results {
+    /// Reads the lines `ok NAME` and `FAILED NAME: ...` of Rattle's test runner.
+    pub fn read(log: &str) -> Results {
+        let mut results = Results::default();
+        for line in log.lines() {
+            if line.contains("Test timed out") || line.contains(" TIMEOUT") {
+                results.timed_out = true;
+            }
+            let mut words = line.split_whitespace();
+            let passed = match words.next() {
+                Some("ok") => true,
+                Some("FAILED") => false,
+                _ => continue,
+            };
+            let Some(name) = words.next() else { continue };
+            match case_of(name.trim_end_matches(':')) {
+                Some(case) => {
+                    let said = results.said.entry(case).or_default();
+                    if passed {
+                        said.0 += 1;
+                    } else {
+                        said.1 += 1;
+                    }
+                }
+                None => results.other_failed |= !passed,
+            }
+        }
+        results
+    }
+
+    /// Whether a case passed, if the log is clear about it. A test of the
+    /// port can print lines of its own into the same log, but it cannot take
+    /// one away. So a case failed if the log says so at all, and it passed if
+    /// the log says that once and nothing else. A case that is said to pass
+    /// twice has no clear result, like one that the log does not name.
+    pub fn verdict(&self, file: usize, case: usize) -> Option<bool> {
+        match self.said.get(&(file, case)) {
+            Some((_, failed)) if *failed > 0 => Some(false),
+            Some((1, 0)) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The cases that the log names.
+    pub fn named(&self) -> impl Iterator<Item = &(usize, usize)> {
+        self.said.keys()
+    }
+}
+
+/// The file's number and the case's, from a test's name such as
+/// `counter::sistrum_cases_1::case_12_double`.
+fn case_of(name: &str) -> Option<(usize, usize)> {
+    let rest = name.split("::sistrum_cases_").nth(1)?;
+    let (file, rest) = rest.split_once("::case_")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    Some((file.parse().ok()?, digits.parse().ok()?))
 }
 
 /// A test's name: its number, and its unit in lower case with other characters as `_`.
@@ -173,9 +245,8 @@ mod tests {
                 },
             ],
         };
-        let (text, ready) = cases.module(1, &|_| true);
-        let text = text.unwrap();
-        assert_eq!(ready, 2);
+        assert_eq!(cases.ready(&|_| true), [0, 1]);
+        let text = cases.module(1, &[0, 1]).unwrap();
         assert!(text.contains("mod sistrum_cases_1 {"));
         assert!(text.contains("    use crate::double;\n"));
         assert!(text.contains(
@@ -184,10 +255,41 @@ mod tests {
         assert!(text.contains("fn case_2() {"));
         assert_eq!(text.matches("#[test]").count(), 2);
         // A case keeps its number when others are left out.
-        assert_eq!(cases.module(1, &|unit| unit != "double"), (None, 0));
+        assert!(cases.ready(&|unit| unit != "double").is_empty());
+        assert_eq!(cases.module(1, &[]), None);
+        assert!(cases.module(1, &[1]).unwrap().contains("fn case_2() {"));
         let mut counts = BTreeMap::new();
         cases.count_into(&mut counts);
         assert_eq!(counts.get("double"), Some(&1));
         assert_eq!(counts.len(), 1);
+    }
+
+    #[test]
+    fn the_log_says_which_cases_passed() {
+        let results = Results::read(
+            "Executing tests from //counter:counter_test\n\
+             ok      counter::sistrum_cases_1::case_1_double\n\
+             FAILED  counter::sistrum_cases_1::case_2_double: panicked\n\
+             panicked at counter/src/lib.rt:9:9:\n\
+             ok      counter::sistrum_cases_2::case_10_counter_bump\n\
+             ok      counter::sistrum_cases_2::case_10_counter_bump\n\
+             ok      counter::tests::mine\n\
+             //counter:counter_test   FAILED in 0.3s\n",
+        );
+        assert_eq!(results.verdict(1, 1), Some(true));
+        assert_eq!(results.verdict(1, 2), Some(false));
+        // Said twice, so not believed.
+        assert_eq!(results.verdict(2, 10), None);
+        // Never said.
+        assert_eq!(results.verdict(1, 3), None);
+        assert!(!results.other_failed);
+        assert!(!results.timed_out);
+        assert_eq!(results.named().count(), 3);
+
+        let results = Results::read(
+            "FAILED  counter::tests::mine: panicked\n-- Test timed out at 2026-12-19 --\n",
+        );
+        assert!(results.other_failed);
+        assert!(results.timed_out);
     }
 }
