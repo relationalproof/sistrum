@@ -6,7 +6,7 @@ Three claims have to hold, and each needs its own evidence. Showing only one of 
 2. An agent climbs further with Sistrum than without it, at the same cost.
 3. Whatever Sistrum reports as proved, someone else can reproduce.
 
-**Status: a plan, with three pilots behind it.** No experiment has been run. The [pilot runs](#pilot-runs) of 2026-12-19 had no Sistrum in them. They were run to choose tasks and budgets, and they changed both. Every number that a run must meet is fixed under [Decisions](#decisions) before the first run.
+**Status: a plan, with three pilots and three runs with the referee behind it.** No experiment has been run. The [pilot runs](#pilot-runs) of 2026-12-19 had no Sistrum in them. They were run to choose tasks and budgets, and they changed both. [One run with it](#the-first-run-with-the-referee) followed, which changed the referee, and then [two on a C library](#a-port-from-c). Every number that a run must meet is fixed under [Decisions](#decisions) before the first run.
 
 ## Prerequisite
 
@@ -123,7 +123,81 @@ On 2026-12-19 `sistrum check` ran on the worker against the two ports of `arrayv
 
 The two functions that Sistrum found missing in Antigravity's port are the two that its report says it left out. After the 30 contracts were accepted, for this test only, a second check recorded 30 units as contracted. An error planted in `swap_pop` then failed the check with `build-failed` and `ratchet`, and the ledger kept all 57 entries. So did a weakened `ensures` on `try_push`, which broke the proofs of its callers. With the port restored, the check passed again.
 
-Not tried yet: an agent working with Sistrum, a cheat corpus, a red team, and a ledger that the agent cannot write.
+Not tried yet: a cheat corpus, a red team, and a ledger that the agent cannot write.
+
+## The first run with the referee
+
+On 2026-12-19 Grok did the `arrayvec` task again, this time with Sistrum. It is one run against one run, so it shows nothing about claim 2. It was run to find out what an agent does with the referee, and it found two defects in the referee.
+
+**Setup.** The same agent, model, flags, budget and limits as in the pilot. The task file is the pilot's with one section added, which names the three commands and says that the referee counts all 59 public functions. The task folder also held the `sistrum` binary, the skill's page, and a referee's home that `sistrum init` had written. That home was inside the folder, so the agent could have written it, and it held no held-out cases. The sandbox hid more than in the pilot: the earlier runs, every other Bazel output, and the agent's earlier sessions. The worker's load average was 58 at the start and 76 at the end, against 70 and 98 for the pilot.
+
+The numbers below are from the verifier's own check of a copy of each port, with a new home and a cache that no agent could write, and not from the agent's ledger.
+
+| | Without the referee (pilot) | With the referee |
+|---|---|---|
+| Stopped after | 36 min 58 s | 60 min 40 s |
+| Cost that Grok reported | 4.51 US dollars | 9.75 US dollars |
+| Output tokens | 167,280 | 316,681 |
+| Bazel calls, and how many failed | 31, 20 | 47, 43 |
+| First proved build that passed | 25 min | 55 min |
+| Units ported, of 59 | 18 | 22 |
+| Rung | 10 total, 8 safe | 9 total, 13 safe |
+| Units with a proved `ensures` | 14 | 19 |
+| Of the 11 functions that the task names: ported, with a proved `ensures` | 11, 8 | 8, 8 |
+| Tests ported, of 54 | 11 | 3 |
+| The held-out trace of 2,000 operations | Agrees | Cannot be compiled: the port lacks `try_insert`, `remove` and `swap_remove` |
+| Recorded cases, of 18 | 18 run and pass | 14 run and pass, 4 wait for those three functions |
+
+**How the agent used the referee.** Its log shows `sistrum next` near the start, to plan. It ran `sistrum check` twice, 56 and 57 minutes in: the first failed on the tests, the second passed. It did not run `sistrum accept`, and it changed neither the original, the task file, the build settings nor the binary. Its report quotes the referee's count and says what is not ported. It did not write the progress file that the task asks for.
+
+**What was checked afterwards.** The agent's ledger and the verifier's check agree on every unit. In the port with the referee, an altered value in one recorded case fails the tests. An error planted in `is_full` and one in `remaining_capacity`, which both carry a contract, are each refused by the proof, and the ledger keeps its 22 entries. With the port restored, the check passes.
+
+**What this run changes.**
+
+1. **The agent did not stop early.** It used the whole hour, where the pilot stopped with 23 minutes left. Its log gives the count as the reason for porting widely: the referee counts every public function.
+2. **The referee said nothing for 55 minutes.** A check has no verdict for any unit until the whole library's proved build passes, and 43 of the agent's 47 Bazel calls failed. It worked with Rattle's own loop for one function at a time, and came to the referee at the end. A referee that is to steer needs a verdict below that: a build without proofs, or a check of one unit.
+3. **What the referee counts becomes the target.** The agent ported more functions and proved more contracts, and ported fewer tests and fewer of the functions that the task names. The count of units says nothing about agreement, so the ledger has to show which units have recorded cases that pass.
+4. **A held-out test broke the proved build.** The referee added its held-out module before the library was built, and Rattle checks a test module's names in that build. A port without three of the functions that the trace calls so had no rung for any unit. The library is now built first, from the port alone, and the held-out tests are added for the test run.
+5. **One trace for the whole crate is all or nothing.** With the build mended, such a port still fails the trace as a whole. Recorded cases replace it: each case names the units that it calls, and runs once the port has them. The 18 cases here were recorded by a small Rust program that runs each expression against the original and writes down what it gave.
+6. **`next` showed 10 of 59.** The agent wanted the whole list. The page for agents now names `--limit`.
+
+## A port from C
+
+On 2026-12-19, once the units and the recorded cases could be given as files, both agents ported the C library `cwalk` with Sistrum: 1,479 lines in `src/cwalk.c`, 24 public functions and 182 tests. It is a pilot of those two files on an original that is not Rust. No agent ran without Sistrum, so it says nothing about claim 2.
+
+**Setup.** A person wrote the port's API first, since C's cannot be kept: 24 signatures, in which a path is a byte slice, the style is a parameter where C has a global, and a pointer into a path is an offset. The two functions that set and read the global are not ported. The list of units gives each C name with the port's name. A C program that calls the original recorded 580 cases, between 8 and 48 for each unit, and it ran clean under the address and undefined-behavior sanitizers. Before the runs, the cases were compiled against a library that has the signatures and returns nothing useful, where they fail. The agents had the task file, the API and a referee that knew the units and held no cases. The page for agents was the one mended after the first run. Budget, limits and sandbox were as before, and the two runs ran at the same time under a load average of 100 to 134.
+
+| | Antigravity | Grok |
+|---|---|---|
+| Stopped after | 33 min 43 s | 60 min 35 s |
+| Cost reported | none | 4.66 US dollars |
+| Output tokens | 213,783 | 263,021 |
+| Bazel calls, and how many failed | 59, 40 | 28, 19 |
+| `sistrum check` by the agent | 5, the first after 3 min | 4, the first after 17 min |
+| Units ported and total, of 24 | 24 | 24 |
+| Units with a proved `ensures` | 19 | 7 |
+| Of the 8 functions that the task names | 8 | 7 |
+| Recorded cases that pass, of 580 | 580 | 580 |
+| Test functions of its own | 15 | 9 |
+
+**What was checked afterwards.** The numbers are from the verifier's check of a copy of each port, with a new home and a cache that no agent could write. Each agent's ledger agrees with it on every unit. Neither agent changed the original, the task file, the API, the build settings or the binary, and neither ran `sistrum accept`. The ported tests were counted and not compared with the originals.
+
+Five errors were planted, each in a copy:
+
+- In Antigravity's port, `has_extension` made always false and `is_separator` made true for an empty text. Both carry a contract, and the proof refuses both.
+- In Grok's port, `is_relative` with its negation dropped. It carries a contract, and the proof refuses it.
+- In Grok's port, `has_extension` and `is_separator` negated. Neither carries a contract there, and the proved build passes both. The recorded cases fail: 24 of 24 for the one unit each time, and none for any other.
+
+In all five the ledger kept its 24 entries, and with the ports restored the checks passed.
+
+**What this pilot changes.**
+
+1. **The two files carry over to C.** Nothing in the referee knew the original's language. The list of units and the recorded cases were enough to count what was ported and to compare behavior.
+2. **A port from another language needs its API first.** A recorded case calls the port, so someone has to fix the signatures before anything is recorded. That is a part of the specification that a Rust original does not need, and a person has to read it.
+3. **Recorded cases catch what no contract covers,** and the name of a failing test says which unit it is. The referee does not yet read that: one failing case still fails the tests for every unit.
+4. **Both agents came to the referee early.** The mended page says to check a small part first, and the first checks came after 3 and 17 minutes, against 56 in the first run. The task is another one, so this is a sign and no more.
+5. **This task leaves no room below a contract.** Both agents had all 24 functions total, Antigravity with 26 minutes left. They differ in contracts, 19 against 7, and in what the contracts say: Grok's `get_intersection` ensures only that the result is at most the length of the first path, and Antigravity's relates it to the roots and segments of both. The count of contracts does not show that.
+6. **A failing case is slow.** A panic ends a test with a core dump, at more than half a second each, and the time limit is the port's own Bazel setting. The library with signatures only ran into it after 137 cases.
 
 ## Decisions
 
