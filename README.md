@@ -67,6 +67,7 @@ For an original that is not a Rust crate, or one that the scanner cannot follow,
 ```sh
 sistrum units --original path/to/crate > units.json   # what `init` would list for a Rust crate
 sistrum init --original path/to/original --units units.json --cases cases.json ...
+sistrum init ... --cases cases.json --test-seconds 20 --run-seconds 1800   # the referee sets the time limits
 ```
 
 ```json
@@ -82,6 +83,7 @@ sistrum init --original path/to/original --units units.json --cases cases.json .
 - **`init`** reads the original crate and lists the functions it exports. That list is what has to be ported, so a port of half the crate shows as half. It also pins the Rattle commit and the compiler's digest.
 - **A list of units** stands in for the scanner. Each entry is a unit's name, or its name with the name of the function that ports it, for an original whose names the port cannot keep.
 - **A recorded case** is an expression that calls the port and the value that the original gave for it, both in Rattle. Whatever runs the original writes the file. A case runs once the port has every unit that it calls.
+- **A case of cost** is a recorded case with an input so large that the original finishes at once and a slower algorithm does not. `--test-seconds` sets how long each test may take, and `--run-seconds` how long the whole test run may, whatever the port's build files say. With `--test-seconds`, a Bazel file of the port may not say `args`, which would set it.
 - **`check`** copies the port's package into a workspace of its own and runs the proved build there. If that fails, it builds the copy again with the proofs skipped, so that a port with an open goal still shows whether it compiles and whether it agrees. Then it adds the held-out test modules and the recorded cases to the copy and runs the tests. A unit whose recorded cases fail is held back, and a unit whose recorded cases all pass is not. It refuses a Bazel file with `proved`, `unproved` or `axioms`, and an original that has changed. Then it reads each unit's rung from the port's sources and asks the ratchet in `sistrum-core` whether the ledger may take it. Each check leaves a receipt with the digests, the commands, their exit statuses and their logs.
 - **`accept`** freezes a unit's contract: its signature, its clauses, and everything in `specs/`. After that, a check in which any of them differs fails with `contract-changed`.
 
@@ -98,6 +100,7 @@ sistrum init --original path/to/original --units units.json --cases cases.json .
 - **Agreement is judged unit by unit only where the referee has cases.** A unit with recorded cases is judged by them. A unit with none is held back whenever any test fails. Every unit is held back if the run reaches its time limit, if a case without a unit fails, or if a test fails that could be one of the referee's held-out tests. A case that fails because of a unit that it only calls is still laid on its own unit.
 - **The port's tests write to the same log as the referee's cases.** A line that says a failed case passed changes nothing, since the case's own line is still there. Whether a test can cut the log short has not been tried.
 - **The scanner is not a compiler.** It reads names, attributes and clauses. Where it cannot follow the source it gives a unit less, never more. It does not see what a macro writes, and the methods of trait `impl`s are not units.
+- **What a function costs is checked only by cases of cost.** A port that replaces a heap with a scan gives the same results, so it agrees, and its contracts are easier to prove. Cases of cost catch that, but only for the calls that someone recorded, and only on the referee's machine, whose speed sets the limit.
 - **A contract that says little still counts.** `ensures { ⊤ }` is a contract. Showing a person how strong a contract is, by trying wrong implementations against it, is not built.
 - **No verdict is checked again with AnTT alone**, and there is no queue for a remote worker.
 

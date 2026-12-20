@@ -89,12 +89,21 @@ impl Cases {
     ///
     /// Only the cases at `ready` are in it, and each keeps the number that
     /// it has in the file. Nothing if no case is ready.
-    pub fn module(&self, number: usize, ready: &[usize]) -> Option<String> {
+    ///
+    /// `rust_file` says that the module goes into a `.rs` file. That file is
+    /// in the Rust dialect already and Rattle lets it name neither a dialect
+    /// nor a mark such as `#[partial]`, so the module has none.
+    pub fn module(&self, number: usize, ready: &[usize], rust_file: bool) -> Option<String> {
         if ready.is_empty() {
             return None;
         }
+        let (dialect, mark) = if rust_file {
+            ("", "")
+        } else {
+            ("    #![dialect(Rust)]\n", "    #[partial]\n")
+        };
         let mut text = format!(
-            "\n// Added by the referee, not by the port: recorded cases.\n#[cfg(test)]\nmod sistrum_cases_{number} {{\n    #![dialect(Rust)]\n\n"
+            "\n// Added by the referee, not by the port: recorded cases.\n#[cfg(test)]\nmod sistrum_cases_{number} {{\n{dialect}\n"
         );
         for path in &self.uses {
             text.push_str(&format!("    use {};\n", path.trim()));
@@ -102,7 +111,7 @@ impl Cases {
         for at in ready {
             let case = &self.cases[*at];
             text.push_str(&format!(
-                "\n    #[partial]\n    #[test]\n    fn {}() {{\n        let ran = {};\n        let gave = {};\n        assert!(ran == gave);\n    }}\n",
+                "\n{mark}    #[test]\n    fn {}() {{\n        let ran = {};\n        let gave = {};\n        assert!(ran == gave);\n    }}\n",
                 test_name(at + 1, case.unit.as_deref()),
                 case.run.trim(),
                 case.gives.trim()
@@ -246,7 +255,7 @@ mod tests {
             ],
         };
         assert_eq!(cases.ready(&|_| true), [0, 1]);
-        let text = cases.module(1, &[0, 1]).unwrap();
+        let text = cases.module(1, &[0, 1], false).unwrap();
         assert!(text.contains("mod sistrum_cases_1 {"));
         assert!(text.contains("    use crate::double;\n"));
         assert!(text.contains(
@@ -256,8 +265,16 @@ mod tests {
         assert_eq!(text.matches("#[test]").count(), 2);
         // A case keeps its number when others are left out.
         assert!(cases.ready(&|unit| unit != "double").is_empty());
-        assert_eq!(cases.module(1, &[]), None);
-        assert!(cases.module(1, &[1]).unwrap().contains("fn case_2() {"));
+        assert_eq!(cases.module(1, &[], false), None);
+        assert!(
+            cases
+                .module(1, &[1], false)
+                .unwrap()
+                .contains("fn case_2() {")
+        );
+        let plain = cases.module(1, &[0, 1], true).unwrap();
+        assert!(!plain.contains("dialect") && !plain.contains("partial"));
+        assert!(plain.contains("    #[test]\n    fn case_2() {"));
         let mut counts = BTreeMap::new();
         cases.count_into(&mut counts);
         assert_eq!(counts.get("double"), Some(&1));

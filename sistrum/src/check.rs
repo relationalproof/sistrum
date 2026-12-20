@@ -69,6 +69,9 @@ pub struct Report {
 /// The words in a Bazel file that take a proof away.
 const FORBIDDEN: [&str; 3] = ["proved", "unproved", "axioms"];
 
+/// The word in a Bazel file that sets how long each test may take.
+const SETS_THE_TIME: &str = "args";
+
 /// Runs the check. `Err` means that it could not run at all.
 pub fn check(home: &Path) -> Result<Report, String> {
     let config = store::read_config(home)?;
@@ -93,11 +96,20 @@ pub fn check(home: &Path) -> Result<Report, String> {
         ));
     }
     let port_digest = store::hex(&store::sha256_tree(&package)?);
-    let forbidden = forbidden_options(&package)?;
+    let mut words = FORBIDDEN.to_vec();
+    if config.test_seconds.is_some() {
+        words.push(SETS_THE_TIME);
+    }
+    let forbidden = forbidden_options(&package, &words)?;
     for (file, word) in &forbidden {
+        let why = if *word == SETS_THE_TIME {
+            "sets how long a test may take, which the referee sets"
+        } else {
+            "takes a proof away"
+        };
         failures.push(Failure {
             code: "forbidden-build-option",
-            message: format!("{}: `{word}` takes a proof away", file.display()),
+            message: format!("{}: `{word}` {why}", file.display()),
         });
     }
 
@@ -160,8 +172,12 @@ pub fn check(home: &Path) -> Result<Report, String> {
         );
     }
     let ready: Vec<Vec<usize>> = recorded.iter().map(|cases| cases.ready(&ported)).collect();
+    let rust_root = root
+        .as_ref()
+        .is_some_and(|root| root.extension().is_some_and(|extension| extension == "rs"));
     for (at, cases) in recorded.iter().enumerate() {
-        held.push_str(&cases.module(at + 1, &ready[at]).unwrap_or_default());
+        let module = cases.module(at + 1, &ready[at], rust_root);
+        held.push_str(&module.unwrap_or_default());
     }
     // Counted once the tests have run.
     let mut cases_run = 0;
@@ -236,15 +252,21 @@ pub fn check(home: &Path) -> Result<Report, String> {
                         .map_err(|error| format!("{}: {error}", root.display()))?;
                 }
                 let test = format!("//{}:{test}", config.package);
+                // Rattle's runner takes the seconds for each test as its first argument.
+                let seconds = config
+                    .test_seconds
+                    .map(|seconds| format!("--test_arg={seconds}"));
+                let whole = config
+                    .run_seconds
+                    .map(|seconds| format!("--test_timeout={seconds}"));
+                let mut arguments = vec!["test", "--nocache_test_results", "--test_output=errors"];
+                arguments.extend(seconds.as_deref());
+                arguments.extend(whole.as_deref());
+                arguments.push(&test);
                 let step = run(
                     &config,
                     &workspace,
-                    &[
-                        "test",
-                        "--nocache_test_results",
-                        "--test_output=errors",
-                        &test,
-                    ],
+                    &arguments,
                     skipped,
                     &receipts.join(format!("{number}.test.log")),
                 )?;
@@ -615,7 +637,10 @@ fn toolchain(config: &Config) -> Result<(Option<String>, Option<String>), String
 }
 
 /// Each forbidden word in the package's Bazel files, with its file.
-fn forbidden_options(package: &Path) -> Result<Vec<(PathBuf, &'static str)>, String> {
+fn forbidden_options(
+    package: &Path,
+    words: &[&'static str],
+) -> Result<Vec<(PathBuf, &'static str)>, String> {
     let mut found = Vec::new();
     for file in store::files_under(package)? {
         let name = file
@@ -631,7 +656,7 @@ fn forbidden_options(package: &Path) -> Result<Vec<(PathBuf, &'static str)>, Str
         for line in text.lines() {
             let code = line.split('#').next().unwrap_or("");
             for word in code.split(|c: char| !c.is_alphanumeric() && c != '_') {
-                if let Some(forbidden) = FORBIDDEN.iter().find(|forbidden| **forbidden == word)
+                if let Some(forbidden) = words.iter().find(|forbidden| **forbidden == word)
                     && !found.contains(&(file.clone(), *forbidden))
                 {
                     found.push((file.clone(), *forbidden));

@@ -51,6 +51,12 @@ pub struct Config {
     /// A Bazel disk cache that only the referee writes, to share between its workspaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_cache: Option<PathBuf>,
+    /// The seconds that each test may take. Without it, the port's own build files say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_seconds: Option<u32>,
+    /// The seconds that the whole test run may take. Without it, the port's own build files say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_seconds: Option<u32>,
     /// A program to run in place of Rattle's Bazel. For Sistrum's own tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bazel: Option<PathBuf>,

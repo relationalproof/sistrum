@@ -486,6 +486,51 @@ fn the_word_in_a_bazel_comment_is_no_option() {
 }
 
 #[test]
+fn the_referee_sets_how_long_each_test_may_take() {
+    let fixture = Fixture::bare();
+    assert_eq!(
+        fixture
+            .init(&["--test-seconds", "45", "--run-seconds", "900"])
+            .0,
+        0
+    );
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    let calls = fs::read_to_string(fixture.path("tools/calls")).unwrap();
+    let test = calls.lines().find(|call| call.starts_with("test")).unwrap();
+    assert!(test.contains(" --test_arg=45 "), "{test}");
+    assert!(test.contains(" --test_timeout=900 "), "{test}");
+
+    // Without it, the port's build files say, as before.
+    let fixture = Fixture::new();
+    fixture.edit(
+        "port/counter/BUILD.bazel",
+        "rattle_test(name = \"counter_test\",",
+        "rattle_test(name = \"counter_test\", args = [\"600\"],",
+    );
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    let calls = fs::read_to_string(fixture.path("tools/calls")).unwrap();
+    assert!(!calls.contains("--test_arg"), "{calls}");
+    assert!(!calls.contains("--test_timeout"), "{calls}");
+}
+
+#[test]
+fn a_port_may_not_set_the_time_that_the_referee_sets() {
+    let fixture = Fixture::bare();
+    assert_eq!(fixture.init(&["--test-seconds", "45"]).0, 0);
+    fixture.edit(
+        "port/counter/BUILD.bazel",
+        "rattle_test(name = \"counter_test\",",
+        "rattle_test(name = \"counter_test\", args = [\"600\"],",
+    );
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert_eq!(codes(&report), ["forbidden-build-option"]);
+    assert!(!fixture.path("tools/calls").exists());
+    assert_eq!(fixture.rung("double"), Value::Null);
+    assert_eq!(fixture.init(&["--test-seconds", "0"]).0, 2);
+}
+
+#[test]
 fn a_changed_original_fails_the_check() {
     let fixture = Fixture::new();
     fixture.edit("original/src/lib.rs", "n * 2", "n * 3");

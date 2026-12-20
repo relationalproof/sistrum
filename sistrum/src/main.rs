@@ -130,6 +130,15 @@ struct Init {
     /// A Bazel disk cache that only the referee writes.
     #[arg(long)]
     disk_cache: Option<PathBuf>,
+    /// The seconds that each test may take, so that a recorded case with a
+    /// large input fails for a port that is much slower than the original.
+    /// The port's build files may then not say `args`, which would set it.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    test_seconds: Option<u32>,
+    /// The seconds that the whole test run may take, whatever the port's
+    /// build files say.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    run_seconds: Option<u32>,
     /// A program to run in place of Rattle's Bazel.
     #[arg(long, hide = true)]
     bazel: Option<PathBuf>,
@@ -236,6 +245,8 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
         cases: case_files,
         jobs: init.jobs,
         disk_cache: init.disk_cache.clone(),
+        test_seconds: init.test_seconds,
+        run_seconds: init.run_seconds,
         bazel: match &init.bazel {
             Some(path) => Some(absolute(path)?),
             None => None,
