@@ -1,8 +1,9 @@
 [package]
 name = "sistrum"
-description = "A referee for agents that port Rust crates to Rattle."
+description = "A referee for agents that port libraries to Rattle."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
