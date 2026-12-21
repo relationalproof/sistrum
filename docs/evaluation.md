@@ -285,6 +285,14 @@ The verifier finds 0 of 11, at every copy and at the end. Its recorded cases do 
 
 **What it shows.** Two faults in the design, besides a run that tells nothing about the referee. A case that does not compile should fail the units that it calls, not every unit. And the agent should have a few cases of its own that use each public function the way the original's users do, `for` loops included, so that a port that breaks such a use fails before the verifier sees it.
 
+### Two runs that the model's provider ended
+
+Before the next pair, two more changes went in. A recorded case that does not compile against the port now fails only its own unit: the verifier takes it out and runs the tests again. Run again that way, the second run with the referee scores 6 of 11, not 0, which is what its report claimed; only `iter` and `drain` fail, on the 10 cases whose `for` loops do not compile. The referee of the treatment also got cases of its own: 57 of the verifier's, the two shortest of behavior for each function, which the agent may read. That adds a second difference between the arms, cases as well as the referee, and a result has to be read with it.
+
+On 2026-12-21 a control and a treatment ran side by side from 05:36 UTC. Both ended after about 30 minutes with `resource-exhausted: The model is currently at capacity due to high demand`, after HTTP 429 and 503 replies from minute 4 on, which the agent's logs, now kept, show. Neither left a build that compiles, and neither counts.
+
+**What it shows.** A run that the provider ends is not a result of the arm that it is in, and is run again. The 45 idle minutes of the second run with the referee may have had the same cause, but its logs were not kept.
+
 ## Decisions
 
 Recorded on 2026-12-19. A decision marked *open* has to be settled before the first run of the comparison.
