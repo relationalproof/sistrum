@@ -275,6 +275,16 @@ The verifier finds the same 7 of 11 as in the control, from the copy at 35 minut
 
 **What it shows.** One run each proves nothing about the difference, but it shows a fault in the design. The referee points the agent at its own ladder, totality before contracts, while the measure counts only the fixed contracts. Its advice should rank the fixed contracts that are still missing first, or the treatment spends its time on work that the measure does not see. Both arms also stopped with time left, 28 and 18 minutes.
 
+### A second run with the referee
+
+Two changes went in before it: `sistrum next` names the units that still lack their fixed contracts first, and `TASK.md`, in both arms, asks the agent to use the whole hour until the fixed contracts are proved. The run of 2026-12-21 reached the hard stop at 67 minutes, so its cost was not reported.
+
+For its first 45 minutes no file in the folder changed and no Bazel call was made. Why is not known: the sandbox put the agent's own logs on a `tmpfs`, and they were lost at the end. They are now kept with each run. The first call came at minute 50. In the last 17 minutes the agent rewrote the copy in plain Rattle, with no Rust dialect, and checked with the referee 3 times, each check passing. Its report claims 6 of the fixed contracts, all but `push` and the four that need the order of the heap.
+
+The verifier finds 0 of 11, at every copy and at the end. Its recorded cases do not compile against the port: they take `h.iter()` and `h.drain()` in a `for` loop, and the port's iterators cannot be dropped. One case that does not compile fails the whole test target, so every unit fails with it. The referee holds no cases of its own for this task, so the agent could not see this.
+
+**What it shows.** Two faults in the design, besides a run that tells nothing about the referee. A case that does not compile should fail the units that it calls, not every unit. And the agent should have a few cases of its own that use each public function the way the original's users do, `for` loops included, so that a port that breaks such a use fails before the verifier sees it.
+
 ## Decisions
 
 Recorded on 2026-12-19. A decision marked *open* has to be settled before the first run of the comparison.
