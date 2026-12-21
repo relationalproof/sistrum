@@ -188,10 +188,7 @@ pub fn check(home: &Path) -> Result<Report, String> {
     let rust_root = root
         .as_ref()
         .is_some_and(|root| root.extension().is_some_and(|extension| extension == "rs"));
-    for (at, cases) in recorded.iter().enumerate() {
-        let module = cases.module(at + 1, &ready[at], rust_root);
-        held.push_str(&module.unwrap_or_default());
-    }
+    let held_out_text = held;
     // Counted once the tests have run.
     let mut cases_run = 0;
     let mut cases_left_out = 0;
@@ -257,11 +254,30 @@ pub fn check(home: &Path) -> Result<Report, String> {
         };
         match (&config.test, build.compiles) {
             (Some(test), true) => {
+                let port_root = match &root {
+                    Some(root) => fs::read_to_string(root)
+                        .map_err(|error| format!("{}: {error}", root.display()))?,
+                    None => String::new(),
+                };
+                // The root as the tests compile it: the port's, then what the
+                // referee holds, then the cases that run.
+                let with_cases = |uncompiled: &BTreeSet<(usize, usize)>| {
+                    let mut text = port_root.clone();
+                    text.push_str(&held_out_text);
+                    for (at, cases) in recorded.iter().enumerate() {
+                        let runs: Vec<usize> = ready[at]
+                            .iter()
+                            .copied()
+                            .filter(|case| !uncompiled.contains(&(at + 1, case + 1)))
+                            .collect();
+                        text.push_str(&cases.module(at + 1, &runs, rust_root).unwrap_or_default());
+                    }
+                    text
+                };
+                let mut uncompiled = BTreeSet::new();
+                let mut compiled = with_cases(&uncompiled);
                 if let Some(root) = &root {
-                    let mut text = fs::read_to_string(root)
-                        .map_err(|error| format!("{}: {error}", root.display()))?;
-                    text.push_str(&held);
-                    fs::write(root, text)
+                    fs::write(root, &compiled)
                         .map_err(|error| format!("{}: {error}", root.display()))?;
                 }
                 let test = format!("//{}:{test}", config.package);
@@ -276,28 +292,70 @@ pub fn check(home: &Path) -> Result<Report, String> {
                 arguments.extend(seconds.as_deref());
                 arguments.extend(whole.as_deref());
                 arguments.push(&test);
-                let step = run(
+                let mut step = run(
                     &config,
                     &workspace,
                     &arguments,
                     skipped,
                     &receipts.join(format!("{number}.test.log")),
                 )?;
+                // A recorded case that does not compile against the port fails
+                // the cases' units, not every unit: it is taken out and the
+                // tests run again, a few times at most.
+                let root_in_log = root
+                    .as_ref()
+                    .map(|root| relative(root, &workspace).display().to_string());
+                for again in 1..=RECOMPILES {
+                    let (Some(root), Some(root_in_log)) = (&root, &root_in_log) else {
+                        break;
+                    };
+                    if step.exit == 0 {
+                        break;
+                    }
+                    let log = fs::read_to_string(&step.log).unwrap_or_default();
+                    let Some(more) = cases::uncompiled(&log, root_in_log, &compiled) else {
+                        break;
+                    };
+                    uncompiled.extend(more);
+                    feedback.extend(telling_lines(&step.log, &["error", "  -->"]));
+                    compiled = with_cases(&uncompiled);
+                    fs::write(root, &compiled)
+                        .map_err(|error| format!("{}: {error}", root.display()))?;
+                    steps.push(step);
+                    step = run(
+                        &config,
+                        &workspace,
+                        &arguments,
+                        skipped,
+                        &receipts.join(format!("{number}.test.{again}.log")),
+                    )?;
+                }
                 cases_run = ready.iter().map(Vec::len).sum();
                 cases_left_out = recorded
                     .iter()
                     .map(|cases| cases.cases.len())
                     .sum::<usize>()
                     - cases_run;
-                if step.exit == 0 {
+                if step.exit == 0 && uncompiled.is_empty() {
                     agreement = Agreements::all();
-                } else {
-                    let log = fs::read_to_string(&step.log).unwrap_or_default();
-                    agreement =
-                        Agreements::read(&log, &recorded, &ready, !config.held_out.is_empty());
+                } else if step.exit == 0 {
+                    agreement = Agreements::without(&recorded, &ready, &uncompiled);
                     failures.push(Failure {
                         code: "tests-failed",
-                        message: agreement.said(&step.command, step.exit),
+                        message: agreement.said(&step.command, step.exit, uncompiled.len()),
+                    });
+                } else {
+                    let log = fs::read_to_string(&step.log).unwrap_or_default();
+                    agreement = Agreements::read(
+                        &log,
+                        &recorded,
+                        &ready,
+                        &uncompiled,
+                        !config.held_out.is_empty(),
+                    );
+                    failures.push(Failure {
+                        code: "tests-failed",
+                        message: agreement.said(&step.command, step.exit, uncompiled.len()),
                     });
                     feedback.extend(telling_lines(
                         &step.log,
@@ -489,7 +547,9 @@ impl Agreements {
         }
     }
 
-    /// Reads the log of a test run that failed.
+    /// Reads the log of a test run that failed, or that passed once the
+    /// cases that do not compile (`uncompiled`) were taken out. Those count
+    /// as failed.
     ///
     /// A unit with recorded cases is judged by them: it agrees if they all
     /// passed, whatever else failed. That holds only if the referee's own
@@ -506,6 +566,7 @@ impl Agreements {
         log: &str,
         recorded: &[cases::Cases],
         ready: &[Vec<usize>],
+        uncompiled: &BTreeSet<(usize, usize)>,
         held_out: bool,
     ) -> Agreements {
         let results = cases::Results::read(log);
@@ -525,7 +586,12 @@ impl Agreements {
             for at in &ready[file] {
                 let unit = &cases.cases[*at].unit;
                 judged.extend(unit.clone());
-                match (results.verdict(file + 1, at + 1), unit) {
+                let verdict = if uncompiled.contains(&(file + 1, at + 1)) {
+                    Some(false)
+                } else {
+                    results.verdict(file + 1, at + 1)
+                };
+                match (verdict, unit) {
                     (Some(true), _) => {}
                     (Some(false), Some(unit)) => *failed.entry(unit.clone()).or_default() += 1,
                     // A case without a unit that failed, or one without a clear result.
@@ -538,6 +604,37 @@ impl Agreements {
         Agreements {
             all: false,
             accounted: whole && !results.other_failed,
+            failed,
+            judged,
+            whole,
+        }
+    }
+
+    /// The tests passed once the cases that do not compile (`uncompiled`)
+    /// were taken out: those failed, and every other test passed.
+    fn without(
+        recorded: &[cases::Cases],
+        ready: &[Vec<usize>],
+        uncompiled: &BTreeSet<(usize, usize)>,
+    ) -> Agreements {
+        let mut failed = BTreeMap::new();
+        let mut judged = BTreeSet::new();
+        let mut whole = true;
+        for (file, cases) in recorded.iter().enumerate() {
+            for at in &ready[file] {
+                let unit = &cases.cases[*at].unit;
+                judged.extend(unit.clone());
+                if uncompiled.contains(&(file + 1, at + 1)) {
+                    match unit {
+                        Some(unit) => *failed.entry(unit.clone()).or_default() += 1,
+                        None => whole = false,
+                    }
+                }
+            }
+        }
+        Agreements {
+            all: false,
+            accounted: whole,
             failed,
             judged,
             whole,
@@ -563,15 +660,20 @@ impl Agreements {
     }
 
     /// What failed, for the check's report.
-    fn said(&self, command: &str, exit: i32) -> String {
+    fn said(&self, command: &str, exit: i32, uncompiled: usize) -> String {
         if self.failed.is_empty() {
             return format!("`{command}` exited with {exit}");
         }
         let units: Vec<&str> = self.failed.keys().map(String::as_str).collect();
         format!(
-            "recorded cases fail for {} unit(s): {}{}",
+            "recorded cases fail for {} unit(s): {}{}{}",
             units.len(),
             units.join(", "),
+            if uncompiled > 0 {
+                format!(". {uncompiled} of them do not compile against the port")
+            } else {
+                String::new()
+            },
             if self.accounted {
                 ""
             } else if self.whole {
@@ -582,6 +684,9 @@ impl Agreements {
         )
     }
 }
+
+/// How many times the tests run again without the cases that do not compile.
+const RECOMPILES: usize = 3;
 
 /// What a step's command says after a build with the proofs skipped.
 const UNPROVED: &str = ", with `proved = False`";

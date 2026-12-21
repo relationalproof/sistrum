@@ -71,7 +71,8 @@ rattle_test(name = "counter_test", crate = ":counter")
 
 /// Exits as the files `build.exit` and `test.exit` beside it say, or with 0.
 /// A build fails if the referee's held-out module is in the copy already, and
-/// a test fails unless it is. A build of rules with `proved = False` exits as
+/// a test fails unless it is, and fails to compile while the copy has the
+/// text that `uncompiled` holds. A build of rules with `proved = False` exits as
 /// `unproved.exit` says. A test run prints `test.out`, if there is one.
 const BAZEL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -83,6 +84,15 @@ case "$1" in
          fi
          echo "error: a goal is open"; exit "$(cat "$here/build.exit" 2>/dev/null || echo 0)" ;;
   test) [ -e "$here/no_held_out" ] || grep -q held_out_marker counter/src/lib.rt || exit 7
+        # A case whose text is in `uncompiled`, if it is in the copy, does not compile.
+        if [ -e "$here/uncompiled" ]; then
+          line=$(grep -nF "$(cat "$here/uncompiled")" counter/src/lib.rt | head -1 | cut -d: -f1)
+          if [ -n "$line" ]; then
+            echo "error: a value that can't be dropped is lost here"
+            echo "    --> counter/src/lib.rt:$line:9"
+            exit 1
+          fi
+        fi
         cat "$here/test.out" 2>/dev/null
         exit "$(cat "$here/test.exit" 2>/dev/null || echo 0)" ;;
 esac
@@ -923,6 +933,54 @@ fn a_failing_case_is_laid_on_its_unit_alone() {
     // The other units are as far as they would be with every test passing.
     assert_eq!(fixture.rung("Counter::bump"), 3);
     assert_eq!(fixture.rung("Counter::new"), 3);
+}
+
+#[test]
+fn a_case_that_does_not_compile_fails_its_unit_alone() {
+    let fixture = with_cases();
+    fs::write(fixture.path("tools/uncompiled"), "c.bump()").unwrap();
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert_eq!(codes(&report), ["tests-failed"]);
+    assert_eq!(
+        report["failures"][0]["message"],
+        "recorded cases fail for 1 unit(s): Counter::bump. 1 of them do not compile against the port"
+    );
+    assert_eq!(blocker(&fixture, "Counter::bump"), "cases-failed");
+    assert_eq!(fixture.rung("double"), 3);
+    assert_eq!(fixture.rung("Counter::new"), 3);
+    // The tests ran twice, the second time without that case.
+    let calls = fs::read_to_string(fixture.path("tools/calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|call| call.starts_with("test"))
+            .count(),
+        2
+    );
+    assert!(fixture.path("home/receipts/1.test.1.log").is_file());
+    // What the agent is shown includes the error.
+    assert!(
+        report["feedback"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().contains("can't be dropped"))
+    );
+
+    // An error in the port's own code is not the cases': every unit fails, as before.
+    let fixture = with_cases();
+    fs::write(fixture.path("tools/uncompiled"), "nor is this").unwrap();
+    assert_eq!(fixture.run(&["check"]).0, 1);
+    assert_eq!(blocker(&fixture, "double"), "tests-failed");
+    let calls = fs::read_to_string(fixture.path("tools/calls")).unwrap();
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|call| call.starts_with("test"))
+            .count(),
+        1
+    );
 }
 
 #[test]

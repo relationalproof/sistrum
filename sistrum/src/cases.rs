@@ -17,7 +17,7 @@
 //! units that it `needs` besides. Until then it is left out, so that cases
 //! for what is not ported yet do not break the tests of what is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -111,7 +111,8 @@ impl Cases {
         for at in ready {
             let case = &self.cases[*at];
             text.push_str(&format!(
-                "\n{mark}    #[test]\n    fn {}() {{\n        let ran = {};\n        let gave = {};\n        assert!(ran == gave);\n    }}\n",
+                "\n    {MARKER}{number} {}\n{mark}    #[test]\n    fn {}() {{\n        let ran = {};\n        let gave = {};\n        assert!(ran == gave);\n    }}\n",
+                at + 1,
                 test_name(at + 1, case.unit.as_deref()),
                 case.run.trim(),
                 case.gives.trim()
@@ -127,6 +128,58 @@ impl Cases {
             .filter(|at| self.cases[*at].called().all(|unit| ported(unit)))
             .collect()
     }
+}
+
+/// The comment that starts each case in a module, before its file's number and its own.
+const MARKER: &str = "// sistrum case ";
+
+/// The cases that a failed build of the tests could not compile, when the
+/// log has compile errors and each of them is in one of the referee's cases.
+/// `root` is the path of the crate's root file as the log gives it, and
+/// `text` is that file as it was compiled. Nothing if any error is somewhere
+/// else, or has no place, since then the cases are not the whole cause.
+pub fn uncompiled(log: &str, root: &str, text: &str) -> Option<BTreeSet<(usize, usize)>> {
+    // The case that each line of the root file is in, if any.
+    let mut case_at = vec![None];
+    let mut inside = false;
+    let mut current = None;
+    for line in text.lines() {
+        if line.starts_with("mod sistrum_cases_") {
+            inside = true;
+            current = None;
+        } else if inside && line == "}" {
+            inside = false;
+            current = None;
+        } else if let Some(rest) = line.trim_start().strip_prefix(MARKER).filter(|_| inside) {
+            let mut numbers = rest.split_whitespace().map(str::parse::<usize>);
+            if let (Some(Ok(file)), Some(Ok(case))) = (numbers.next(), numbers.next()) {
+                current = Some((file, case));
+            }
+        }
+        case_at.push(current);
+    }
+    let mut found = BTreeSet::new();
+    let mut placed = true;
+    for line in log.lines() {
+        if line.starts_with("error") {
+            if !placed {
+                return None;
+            }
+            placed = false;
+        } else if let Some(place) = line.trim_start().strip_prefix("--> ").filter(|_| !placed) {
+            let mut parts = place.trim().rsplitn(3, ':');
+            let (_column, line, path) = (parts.next(), parts.next(), parts.next());
+            if path != Some(root) {
+                return None;
+            }
+            let case = line
+                .and_then(|line| line.parse::<usize>().ok())
+                .and_then(|line| case_at.get(line).copied().flatten())?;
+            found.insert(case);
+            placed = true;
+        }
+    }
+    (placed && !found.is_empty()).then_some(found)
 }
 
 /// What a test log says of the referee's cases.
@@ -279,6 +332,38 @@ mod tests {
         cases.count_into(&mut counts);
         assert_eq!(counts.get("double"), Some(&1));
         assert_eq!(counts.len(), 1);
+    }
+
+    #[test]
+    fn a_compile_error_in_a_case_names_the_case() {
+        let cases = Cases {
+            uses: Vec::new(),
+            cases: (1..=3)
+                .map(|n| Case {
+                    unit: Some("double".to_string()),
+                    needs: Vec::new(),
+                    run: format!("double({n})"),
+                    gives: format!("{}", 2 * n),
+                })
+                .collect(),
+        };
+        let port = "pub fn double(n: u32) -> u32 { n * 2 }\n";
+        let text = format!("{port}{}", cases.module(1, &[0, 1, 2], false).unwrap());
+        let line_of =
+            |needle: &str| text.lines().position(|line| line.contains(needle)).unwrap() + 1;
+        let error = |line: usize| format!("error: no\n    --> c/src/lib.rt:{line}:5\n");
+        let in_case = |n: u32| error(line_of(&format!("double({n});")));
+        let log = format!("ERROR: bazel\n{}note: here\n{}", in_case(1), in_case(3));
+        assert_eq!(
+            uncompiled(&log, "c/src/lib.rt", &text),
+            Some(BTreeSet::from([(1, 1), (1, 3)]))
+        );
+        // An error in the port, in another file, or with no place: not only the cases.
+        let log = format!("{}{}", in_case(1), error(1));
+        assert_eq!(uncompiled(&log, "c/src/lib.rt", &text), None);
+        assert_eq!(uncompiled(&in_case(1), "c/src/other.rt", &text), None);
+        assert_eq!(uncompiled("error: no place\n", "c/src/lib.rt", &text), None);
+        assert_eq!(uncompiled("FAILED x\n", "c/src/lib.rt", &text), None);
     }
 
     #[test]

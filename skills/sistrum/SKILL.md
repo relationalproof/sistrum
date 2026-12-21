@@ -41,7 +41,7 @@ A unit is a public function of the original. For a Rust crate it is named `Type:
 | `not-ported` | Port the function, with the same type and name |
 | `build-failed` | Make the library compile. `sistrum check` prints the errors |
 | `tests-failed` | Make the tests pass. The referee's held-out cases run with yours, and you cannot read them. A recorded case runs once the port has the units that it calls |
-| `cases-failed` | Make this unit give what the original gives. The referee's recorded cases for it fail, and you cannot read them |
+| `cases-failed` | Make this unit give what the original gives. The referee's recorded cases for it fail, or do not compile against the port, and the error shows which. A case uses the unit as the original's users do, so a `for` loop over an iterator has to compile |
 | `not-proved` | Make the proved build pass. `sistrum check` prints the open goals |
 | `rust-dialect` | Move it out of `#![dialect(Rust)]`, so that the build proves that it cannot panic |
 | `not-total` | Make it `#[total]` |
