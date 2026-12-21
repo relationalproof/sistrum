@@ -10,7 +10,7 @@ Sistrum is a referee. It writes no code and no proofs. It lists what the origina
 
 ## The loop
 
-1. `sistrum next` names the units to work on, lowest rung first, with what blocks each one. It names ten; `sistrum next --limit 100` names more.
+1. `sistrum next` names the units to work on, with what blocks each one: first those whose contract the task fixes and that do not carry it yet, then the rest, lowest rung first. It names ten; `sistrum next --limit 100` names more.
 2. Do the work on one or a few units. Use Rattle's fast loop (`bazel run //PACKAGE:NAME.dev`) while you write.
 3. `sistrum check` builds a clean copy with the proofs, runs your tests with the referee's own, and records each rung that was reached.
 4. Read what it refused, and go back to 1.

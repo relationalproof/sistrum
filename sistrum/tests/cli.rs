@@ -577,6 +577,32 @@ fn a_contract_that_the_task_fixes_needs_no_accept() {
 }
 
 #[test]
+fn next_puts_a_missing_fixed_contract_first() {
+    let fixture = Fixture::bare();
+    fixture.edit(
+        "port/counter/src/lib.rt",
+        "pub fn double",
+        "#[partial]\npub fn double",
+    );
+    fs::write(
+        fixture.path("fixed.json"),
+        r#"{"units": {"Counter::new": ["result.value ≡ 1"]}}"#,
+    )
+    .unwrap();
+    let fixed = fixture.path("fixed.json");
+    assert_eq!(fixture.init(&["--contracts", fixed.to_str().unwrap()]).0, 0);
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    assert_eq!(fixture.rung("double"), 2);
+    assert_eq!(fixture.rung("Counter::new"), 3);
+    // `double` is on a lower rung, but only `Counter::new` has a contract
+    // that the task counts.
+    let (_, next) = fixture.run(&["next"]);
+    assert_eq!(next["next"][0]["unit"], "Counter::new");
+    assert_eq!(next["next"][0]["missing"][0], "result.value ≡ 1");
+    assert_eq!(next["next"][1]["unit"], "double");
+}
+
+#[test]
 fn a_file_of_fixed_contracts_names_only_units_and_files_that_exist() {
     for text in [
         r#"{"units": {"nothing": ["⊤"]}}"#,

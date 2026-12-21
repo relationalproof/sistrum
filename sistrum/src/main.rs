@@ -414,7 +414,8 @@ fn advice(blocker: &str) -> &'static str {
     .unwrap_or("Run `sistrum check`.")
 }
 
-/// The units that an agent can work on, lowest rung first, and those that wait for a person.
+/// The units that an agent can work on, those whose fixed contract is missing first and
+/// then the lowest rung first, and those that wait for a person.
 fn next(home: &Path, limit: usize) -> Result<Said, String> {
     let ledger = store::read_ledger(home)?;
     let names = store::read_config(home)?.names;
@@ -423,7 +424,15 @@ fn next(home: &Path, limit: usize) -> Result<Said, String> {
         .iter()
         .filter(|(_, unit)| !unit.blocker.is_empty() && unit.blocker != "not-accepted")
         .collect();
-    open.sort_by_key(|(name, unit)| (unit.rung.map_or(0, |rung| rung + 1), (*name).clone()));
+    // A contract that the task fixes and that is not yet carried comes first:
+    // it is what the task counts, whatever the rung.
+    open.sort_by_key(|(name, unit)| {
+        (
+            unit.missing.is_empty(),
+            unit.rung.map_or(0, |rung| rung + 1),
+            (*name).clone(),
+        )
+    });
     let waiting: Vec<&String> = ledger
         .units
         .iter()
@@ -450,6 +459,11 @@ fn next(home: &Path, limit: usize) -> Result<Said, String> {
                 .unwrap_or_default(),
             advice(&unit.blocker)
         ));
+        if !unit.missing.is_empty() {
+            text.push_str(
+                "    The task fixes its contract. Carry these clauses, word for word, in a build that proves them:\n",
+            );
+        }
         for clause in &unit.missing {
             text.push_str(&format!("    ensures {{ {clause} }}\n"));
         }
