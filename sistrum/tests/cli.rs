@@ -531,6 +531,72 @@ fn a_port_may_not_set_the_time_that_the_referee_sets() {
 }
 
 #[test]
+fn a_contract_that_the_task_fixes_needs_no_accept() {
+    let fixture = Fixture::bare();
+    fs::write(
+        fixture.path("fixed.json"),
+        r#"{"files": ["specs/Lib.antt"],
+            "units": {"Counter::bump": ["result ≡ specs.next self.old.value"],
+                      "Counter::new": ["result.value ≡ 1"]}}"#,
+    )
+    .unwrap();
+    let fixed = fixture.path("fixed.json");
+    assert_eq!(fixture.init(&["--contracts", fixed.to_str().unwrap()]).0, 0);
+    assert_eq!(fixture.run(&["check"]).0, 0);
+    // Its clause is there, word for word but for the spaces: accepted by the task.
+    assert_eq!(fixture.rung("Counter::bump"), 4);
+    // Its clause is not: held back, and `next` shows the clause.
+    assert_eq!(fixture.rung("Counter::new"), 3);
+    assert_eq!(blocker(&fixture, "Counter::new"), "wrong-contract");
+    let (_, next) = fixture.run(&["next"]);
+    let shown: Vec<&Value> = next["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|unit| unit["unit"] == "Counter::new")
+        .collect();
+    assert_eq!(shown[0]["missing"][0], "result.value ≡ 1");
+    // A unit that the task fixes nothing for still waits for a person.
+    assert_eq!(blocker(&fixture, "double"), "no-contract");
+
+    // A changed file of the task's: no fixed contract is accepted, and the
+    // ratchet keeps the rung that was reached.
+    fixture.edit("port/counter/specs/Lib.antt", "n + 1", "n + 2");
+    let (status, report) = fixture.run(&["check"]);
+    assert_eq!(status, 1);
+    assert!(codes(&report).contains(&"fixed-spec-changed"));
+    assert_eq!(fixture.rung("Counter::bump"), 4);
+    let bump = report["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|unit| unit["unit"] == "Counter::bump")
+        .unwrap();
+    assert_eq!(bump["fixed"], false);
+    assert_eq!(bump["ruling"], "rung-lowered");
+}
+
+#[test]
+fn a_file_of_fixed_contracts_names_only_units_and_files_that_exist() {
+    for text in [
+        r#"{"units": {"nothing": ["⊤"]}}"#,
+        r#"{"units": {"double": []}}"#,
+        r#"{"files": ["specs/None.antt"], "units": {"double": ["⊤"]}}"#,
+        r#"{"files": ["../outside"], "units": {"double": ["⊤"]}}"#,
+        r#"{"units": {}}"#,
+    ] {
+        let fixture = Fixture::bare();
+        fs::write(fixture.path("fixed.json"), text).unwrap();
+        let fixed = fixture.path("fixed.json");
+        assert_eq!(
+            fixture.init(&["--contracts", fixed.to_str().unwrap()]).0,
+            2,
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn a_changed_original_fails_the_check() {
     let fixture = Fixture::new();
     fixture.edit("original/src/lib.rs", "n * 2", "n * 3");

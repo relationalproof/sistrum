@@ -184,6 +184,15 @@ impl Token {
 }
 
 /// Splits source text into tokens, without comments.
+/// `text` as the scanner writes a clause: its tokens, with single spaces.
+pub fn spaced(text: &str) -> String {
+    lex(text)
+        .iter()
+        .map(|token| token.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn lex(text: &str) -> Vec<Token> {
     let chars: Vec<char> = text.chars().collect();
     let mut tokens = Vec::new();

@@ -57,6 +57,9 @@ pub struct Config {
     /// The seconds that the whole test run may take. Without it, the port's own build files say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_seconds: Option<u32>,
+    /// Contracts that the task fixes.
+    #[serde(default, skip_serializing_if = "crate::fixed::Fixed::is_empty")]
+    pub fixed: crate::fixed::Fixed,
     /// A program to run in place of Rattle's Bazel. For Sistrum's own tests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bazel: Option<PathBuf>,
@@ -80,6 +83,9 @@ pub struct Unit {
     /// Where the unit is in the port, as of the last check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// The clauses that the task fixes and the port's contract lacks, as of the last check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     /// Who accepted the contract, if they said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_by: Option<String>,

@@ -47,6 +47,7 @@ A unit is a public function of the original. For a Rust crate it is named `Type:
 | `not-total` | Make it `#[total]` |
 | `no-contract` | State what it returns in an `ensures`, with the definitions in `specs/` |
 | `not-accepted` | Nothing. A person reads the contract and runs `sistrum accept` |
+| `wrong-contract` | The task fixes this contract. Give the `ensures` each clause that `sistrum next` lists, word for word, and leave the task's files of `specs/` as they are |
 
 ## What the referee refuses
 

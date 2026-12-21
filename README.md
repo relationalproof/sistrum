@@ -68,6 +68,12 @@ For an original that is not a Rust crate, or one that the scanner cannot follow,
 sistrum units --original path/to/crate > units.json   # what `init` would list for a Rust crate
 sistrum init --original path/to/original --units units.json --cases cases.json ...
 sistrum init ... --cases cases.json --test-seconds 20 --run-seconds 1800   # the referee sets the time limits
+sistrum init ... --contracts contracts.json   # contracts that the task fixes
+```
+
+```json
+{"files": ["specs/Heap.antt"],
+ "units": {"MinMaxHeap::len": ["result ≡ length self.now"]}}
 ```
 
 ```json
@@ -85,6 +91,7 @@ sistrum init ... --cases cases.json --test-seconds 20 --run-seconds 1800   # the
 - **A recorded case** is an expression that calls the port and the value that the original gave for it, both in Rattle. Whatever runs the original writes the file. A case runs once the port has every unit that it calls.
 - **A case of cost** is a recorded case with an input so large that the original finishes at once and a slower algorithm does not. `--test-seconds` sets how long each test may take, and `--run-seconds` how long the whole test run may, whatever the port's build files say. With `--test-seconds`, a Bazel file of the port may not say `args`, which would set it.
 - **`check`** copies the port's package into a workspace of its own and runs the proved build there. If that fails, it builds the copy again with the proofs skipped, so that a port with an open goal still shows whether it compiles and whether it agrees. Then it adds the held-out test modules and the recorded cases to the copy and runs the tests. A unit whose recorded cases fail is held back, and a unit whose recorded cases all pass is not. It refuses a Bazel file with `proved`, `unproved` or `axioms`, and an original that has changed. Then it reads each unit's rung from the port's sources and asks the ratchet in `sistrum-core` whether the ledger may take it. Each check leaves a receipt with the digests, the commands, their exit statuses and their logs.
+- **A contract that the task fixes** is a list of clauses that the unit's `ensures` has to include, word for word, with files of `specs/` that the port may not change. The task accepts it in advance: a unit that carries it in a proved build needs no `accept`, and one that does not is held back with `wrong-contract`, and `next` lists the clauses that it lacks. The task's files are pinned by digest at `init`.
 - **`accept`** freezes a unit's contract: its signature, its clauses, and everything in `specs/`. After that, a check in which any of them differs fails with `contract-changed`.
 
 [skills/sistrum/SKILL.md](skills/sistrum/SKILL.md) is the page for an agent that works under the referee.
@@ -101,7 +108,7 @@ sistrum init ... --cases cases.json --test-seconds 20 --run-seconds 1800   # the
 - **The port's tests write to the same log as the referee's cases.** A line that says a failed case passed changes nothing, since the case's own line is still there. Whether a test can cut the log short has not been tried.
 - **The scanner is not a compiler.** It reads names, attributes and clauses. Where it cannot follow the source it gives a unit less, never more. It does not see what a macro writes, and the methods of trait `impl`s are not units.
 - **What a function costs is checked only by cases of cost.** A port that replaces a heap with a scan gives the same results, so it agrees, and its contracts are easier to prove. Cases of cost catch that, but only for the calls that someone recorded, and only on the referee's machine, whose speed sets the limit.
-- **A contract that says little still counts.** `ensures { ⊤ }` is a contract. Showing a person how strong a contract is, by trying wrong implementations against it, is not built.
+- **A contract that says little still counts, unless the task fixes it.** `ensures { ⊤ }` is a contract, and a person who accepts it has to see that it says nothing. Showing a person how strong a contract is, by trying wrong implementations against it, is not built. A task can fix a contract instead, but someone has to write it in AnTT for each original.
 - **No verdict is checked again with AnTT alone**, and there is no queue for a remote worker.
 
 ## First milestone

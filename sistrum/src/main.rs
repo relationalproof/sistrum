@@ -2,6 +2,7 @@
 
 mod cases;
 mod check;
+mod fixed;
 mod ladder;
 mod scan;
 mod store;
@@ -135,6 +136,11 @@ struct Init {
     /// The port's build files may then not say `args`, which would set it.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     test_seconds: Option<u32>,
+    /// A JSON file of contracts that the task fixes: for each unit, the
+    /// clauses that its `ensures` has to include, and the files of `specs/`
+    /// that the port may not change. Such a contract needs no `accept`.
+    #[arg(long = "contracts")]
+    contracts: Option<PathBuf>,
     /// The seconds that the whole test run may take, whatever the port's
     /// build files say.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
@@ -222,6 +228,10 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
     for path in &case_files {
         cases::read(path, &units)?.count_into(&mut case_counts);
     }
+    let fixed = match &init.contracts {
+        Some(path) => fixed::Fixed::read(path, &units, &absolute(&init.port)?.join(&init.package))?,
+        None => fixed::Fixed::default(),
+    };
     let rattle = absolute(&init.rattle)?;
     let mut config = Config {
         original_digest: store::hex(&store::sha256_tree(&original)?),
@@ -247,6 +257,7 @@ fn initialize(home: &Path, init: &Init) -> Result<Said, String> {
         disk_cache: init.disk_cache.clone(),
         test_seconds: init.test_seconds,
         run_seconds: init.run_seconds,
+        fixed,
         bazel: match &init.bazel {
             Some(path) => Some(absolute(path)?),
             None => None,
@@ -394,6 +405,7 @@ fn advice(blocker: &str) -> &'static str {
         NotTotal,
         NoContract,
         NotAccepted,
+        WrongContract,
         Nothing,
     ]
     .into_iter()
@@ -438,6 +450,9 @@ fn next(home: &Path, limit: usize) -> Result<Said, String> {
                 .unwrap_or_default(),
             advice(&unit.blocker)
         ));
+        for clause in &unit.missing {
+            text.push_str(&format!("    ensures {{ {clause} }}\n"));
+        }
     }
     if open.len() > limit {
         text.push_str(&format!("and {} more\n", open.len() - limit));
@@ -464,6 +479,7 @@ fn next(home: &Path, limit: usize) -> Result<Said, String> {
                 "blocker": unit.blocker,
                 "at": unit.at,
                 "advice": advice(&unit.blocker),
+                "missing": unit.missing,
             })).collect::<Vec<_>>(),
             "waiting_for_a_person": waiting,
         }),

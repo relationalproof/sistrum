@@ -37,6 +37,7 @@ pub enum Blocker {
     NotTotal,
     NoContract,
     NotAccepted,
+    WrongContract,
     Nothing,
 }
 
@@ -52,6 +53,7 @@ impl Blocker {
             Blocker::NotTotal => "not-total",
             Blocker::NoContract => "no-contract",
             Blocker::NotAccepted => "not-accepted",
+            Blocker::WrongContract => "wrong-contract",
             Blocker::Nothing => "",
         }
     }
@@ -80,6 +82,9 @@ impl Blocker {
                 "State what it returns in an `ensures`, with the definitions in `specs/`."
             }
             Blocker::NotAccepted => "Ask a person to read the contract and run `sistrum accept`.",
+            Blocker::WrongContract => {
+                "The task fixes this contract: give it each clause that `sistrum next` lists, word for word, and keep the task's files of `specs/` as they are."
+            }
             Blocker::Nothing => "Nothing: its accepted contract is proved.",
         }
     }

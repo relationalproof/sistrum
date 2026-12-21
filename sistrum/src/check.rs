@@ -42,6 +42,10 @@ pub struct UnitReport {
     /// How many of the unit's recorded cases failed, when the tests failed
     /// and the cases say which units are the cause.
     pub cases_failed: usize,
+    /// For a unit whose contract the task fixes: whether the port carries
+    /// it, with the task's files of `specs/` as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<bool>,
 }
 
 /// The whole result, which is also the receipt that is kept.
@@ -110,6 +114,15 @@ pub fn check(home: &Path) -> Result<Report, String> {
         failures.push(Failure {
             code: "forbidden-build-option",
             message: format!("{}: `{word}` {why}", file.display()),
+        });
+    }
+    let changed_specs = config.fixed.changed_files(&package);
+    for file in &changed_specs {
+        failures.push(Failure {
+            code: "fixed-spec-changed",
+            message: format!(
+                "{file} is not the file that the task gave, so no contract that the task fixes is accepted"
+            ),
         });
     }
 
@@ -315,14 +328,34 @@ pub fn check(home: &Path) -> Result<Report, String> {
             .collect();
         let function = weakest(&matches);
         let contract = contract_digest(&matches, &specs_digest);
-        let accepted = old.contract.as_deref().and_then(store::from_hex);
-        let (rung, blocker) = reached(
+        let ensures: Vec<String> = matches
+            .iter()
+            .flat_map(|function| function.clauses.iter())
+            .filter(|clause| clause.keyword == "ensures")
+            .map(|clause| clause.text.clone())
+            .collect();
+        // A contract that the task fixes is accepted by the task, once the
+        // port carries every clause of it and the task's files are as they were.
+        let missing = config.fixed.missing(name, &ensures);
+        let fixed = missing
+            .as_ref()
+            .map(|missing| missing.is_empty() && changed_specs.is_empty());
+        let accepted = match fixed {
+            Some(true) => contract,
+            Some(false) => None,
+            None => old.contract.as_deref().and_then(store::from_hex),
+        };
+        let (rung, mut blocker) = reached(
             build,
             agreement.of(name),
             function.as_ref(),
             contract,
             accepted,
         );
+        if fixed == Some(false) && matches!(blocker, Blocker::NoContract | Blocker::NotAccepted) {
+            blocker = Blocker::WrongContract;
+        }
+        let accepted = if fixed.is_some() { None } else { accepted };
         // A unit whose accepted contract was replaced by another is as far
         // up as before, with a different contract: the ratchet then says
         // that the contract changed, and not that a rung was lost.
@@ -352,6 +385,7 @@ pub fn check(home: &Path) -> Result<Report, String> {
         let entry = next.entry(name.clone()).or_default();
         entry.proposed = contract.as_ref().map(store::hex);
         entry.cases = case_counts.get(name).copied().unwrap_or(0);
+        entry.missing = missing.clone().unwrap_or_default();
         if ruling.is_allowed() {
             entry.rung = rung.map(Rung::number);
             entry.blocker = blocker.code().to_string();
@@ -374,6 +408,7 @@ pub fn check(home: &Path) -> Result<Report, String> {
             },
             ruling: ruling_word,
             cases_failed: agreement.failed(name),
+            fixed,
         });
     }
     if refused > 0 {
